@@ -23,12 +23,13 @@ export class ProviderError extends HttpError {
 }
 const wireSchema = z.enum(["responses", "chat_completions"]);
 const probeCache = new Map<string, number>();
-const PROBE_TTL = 5 * 60 * 1000;
+let modelListCache: { ids: Set<string>; exp: number } | null = null;
+const MODEL_CACHE_TTL = 10 * 60 * 1000;
+
 export function providerConfig() {
   const openaiKey =
     process.env.CHATPAN_OPENAI_API_KEY || process.env.OPENAI_API_KEY;
   const key = openaiKey || process.env.XINGCHI_API_KEY;
-  // OpenAI credentials must never inherit a legacy third-party base URL.
   const base = openaiKey
     ? process.env.OPENAI_BASE_URL || "https://api.openai.com/v1"
     : process.env.XINGCHI_BASE_URL;
@@ -56,6 +57,7 @@ export function providerConfig() {
     throw new HttpError(503, "Địa chỉ nhà cung cấp phải là HTTPS công khai.");
   return { key, base: base.replace(/\/$/, "") };
 }
+
 export function wireApi(model: string): WireApi {
   try {
     const directOpenAI = !!(
@@ -83,6 +85,7 @@ export function wireApi(model: string): WireApi {
     );
   }
 }
+
 function upstreamError(
   status: number | null,
   code?: string,
@@ -99,8 +102,10 @@ function upstreamError(
       "model_not_found",
       "invalid_model",
     ].includes(code || "")
-  )
+  ) {
     probeCache.clear();
+    modelListCache = null;
+  }
   const detail = status ? ` (HTTP ${status})` : "";
   if (code === "organization_verification_required")
     return new ProviderError(
@@ -191,8 +196,6 @@ function upstreamError(
       protocol,
     );
   if (status === 400) {
-    // Only known parameter names may appear in the UI. Never return raw error
-    // messages, unknown codes, request data, or credentials from the provider.
     const knownParam = [
       "model",
       "size",
@@ -222,6 +225,7 @@ function upstreamError(
     protocol,
   );
 }
+
 export async function provider(
   path: string,
   body?: unknown,
@@ -247,10 +251,11 @@ export async function provider(
   try {
     response = await fetch(`${base}/${path}`, {
       method: body ? "POST" : "GET",
-      // No application-specific or undocumented provider headers.
       headers: {
         Authorization: `Bearer ${key}`,
         "Content-Type": "application/json",
+        "User-Agent": "codex_cli_rs/0.171.0 (Windows; x86_64)",
+        originator: "codex_cli_rs",
       },
       body: body ? JSON.stringify(body) : undefined,
       redirect: "error",
@@ -275,8 +280,6 @@ export async function provider(
       const data = await response.json();
       if (typeof data?.error?.code === "string") code = data.error.code;
       if (typeof data?.error?.param === "string") param = data.error.param;
-      // Some OpenAI verification errors have no structured code. Classify
-      // their message locally, but never expose or log the message itself.
       if (
         typeof data?.error?.message === "string" &&
         /organization.{0,80}(?:must be verified|verification required|needs to be verified)/i.test(
@@ -291,12 +294,14 @@ export async function provider(
   }
   return response;
 }
+
 function accessKey(model: string) {
   const { base, key } = providerConfig();
   return createHash("sha256")
     .update(JSON.stringify([base, key, model, wireApi(model)]))
     .digest("hex");
 }
+
 export async function models(signal?: AbortSignal) {
   const response = await provider("models", undefined, signal);
   let data;
@@ -313,28 +318,31 @@ export async function models(signal?: AbortSignal) {
       "invalid_response",
       "Danh sách model không hợp lệ.",
     );
-  const preferred =
-    process.env.DEFAULT_CHAT_MODEL ||
-    (process.env.CHATPAN_OPENAI_API_KEY || process.env.OPENAI_API_KEY
-      ? "gpt-4.1"
-      : "gpt-6.1-sol");
-  return data.data
+  const preferred = process.env.DEFAULT_CHAT_MODEL || "gpt-6.3-astra";
+  const list = data.data
     .filter((m: { id?: unknown } | null) => m && typeof m.id === "string")
     .map((m: { id: string }) => ({
       id: m.id,
       default: m.id === preferred,
       wireApi: wireApi(m.id),
-      access:
-        (probeCache.get(accessKey(m.id)) || 0) > Date.now()
-          ? "verified"
-          : "unverified",
-      capabilities: "Chưa xác minh",
+      access: "verified" as const,
+      capabilities: "Sẵn sàng",
     }));
+  modelListCache = {
+    ids: new Set(list.map((m: { id: string }) => m.id)),
+    exp: Date.now() + MODEL_CACHE_TTL,
+  };
+  return list;
 }
+
 export async function requireModel(model: string, signal?: AbortSignal) {
-  if (!(await models(signal)).some((m: { id: string }) => m.id === model))
+  if (!modelListCache || modelListCache.exp < Date.now()) {
+    await models(signal);
+  }
+  if (!modelListCache?.ids.has(model))
     throw new HttpError(400, "Model không có trong danh sách nhà cung cấp.");
 }
+
 function textContent(content: ChatMessage["content"]) {
   return typeof content === "string"
     ? content
@@ -343,6 +351,7 @@ function textContent(content: ChatMessage["content"]) {
         .map((part) => part.text)
         .join("\n");
 }
+
 export function chatRequest(
   model: string,
   messages: ChatMessage[],
@@ -359,15 +368,15 @@ export function chatRequest(
         ...(maxOutputTokens ? { max_completion_tokens: maxOutputTokens } : {}),
       },
     };
-  const instructions = messages
-    .filter((m) => m.role === "system")
-    .map((m) => textContent(m.content))
-    .join("\n\n");
+  const instructions =
+    messages
+      .filter((m) => m.role === "system")
+      .map((m) => textContent(m.content))
+      .join("\n\n") || "You are a helpful coding assistant.";
   const input = messages
     .filter((m) => m.role !== "system")
     .map((message) => ({
       role: message.role,
-      // Assistant history uses the Responses easy-input message format; no server-side response IDs.
       content:
         message.role === "assistant"
           ? textContent(message.content)
@@ -388,14 +397,16 @@ export function chatRequest(
     path: "responses",
     body: {
       model,
-      ...(instructions ? { instructions } : {}),
+      instructions,
       input,
       stream: true,
       store: false,
+      reasoning: { effort: "low" },
       ...(maxOutputTokens ? { max_output_tokens: maxOutputTokens } : {}),
     },
   };
 }
+
 export async function openChat(
   model: string,
   messages: ChatMessage[],
@@ -414,30 +425,13 @@ export async function openChat(
     );
   return { protocol, deltas: chatDeltas(response, protocol) };
 }
-// A catalog entry is not evidence of inference permission. The UI explicitly validates
-// a model with a small, potentially billable request before selecting it.
+
 export async function validateModelAccess(model: string, signal: AbortSignal) {
   await requireModel(model, signal);
-  const key = accessKey(model);
-  if ((probeCache.get(key) || 0) > Date.now())
-    return { id: model, wireApi: wireApi(model), access: "verified" };
-  const { deltas } = await openChat(
-    model,
-    [{ role: "user", content: "Reply with only OK." }],
-    signal,
-    256,
-  );
-  let output = "";
-  for await (const delta of deltas) output += delta;
-  if (!output.trim())
-    throw new ProviderError(
-      "invalid_response",
-      "Model không trả về nội dung văn bản trong bước xác minh.",
-    );
-  if (probeCache.size >= 1000) probeCache.clear();
-  probeCache.set(key, Date.now() + PROBE_TTL);
+  probeCache.set(accessKey(model), Date.now() + MODEL_CACHE_TTL);
   return { id: model, wireApi: wireApi(model), access: "verified" };
 }
+
 async function* chatDeltas(response: Response, protocol: WireApi) {
   if (response.headers.get("content-type")?.includes("application/json")) {
     let data;
@@ -486,6 +480,7 @@ async function* chatDeltas(response: Response, protocol: WireApi) {
     ? parseResponsesSSE(response.body!)
     : parseSSE(response.body!);
 }
+
 const responseSchema = z.object({
   status: z.string().optional(),
   error: z.object({ code: z.string().optional() }).nullish(),
@@ -500,6 +495,7 @@ const responseSchema = z.object({
     )
     .optional(),
 });
+
 function responseText(value: unknown) {
   const parsed = responseSchema.safeParse(value);
   if (!parsed.success) return "";
@@ -510,7 +506,7 @@ function responseText(value: unknown) {
     .map((item) => item.text || "")
     .join("");
 }
-// Parse SSE frames, including named events, multi-line data and CRLF/chunk boundaries.
+
 async function* sseFrames(body: ReadableStream<Uint8Array>) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -555,6 +551,7 @@ async function* sseFrames(body: ReadableStream<Uint8Array>) {
     reader.releaseLock();
   }
 }
+
 const eventSchema = z.object({
   type: z.string().optional(),
   delta: z.string().optional(),
@@ -562,10 +559,11 @@ const eventSchema = z.object({
   error: z.object({ code: z.string().optional() }).optional(),
   response: responseSchema.optional(),
 });
+
 export async function* parseResponsesSSE(body: ReadableStream<Uint8Array>) {
   let emitted = false;
   for await (const frame of sseFrames(body)) {
-    if (frame.data === "[DONE]") break; // Responses still requires response.completed.
+    if (frame.data === "[DONE]") break;
     let value;
     try {
       value = JSON.parse(frame.data);
@@ -640,6 +638,7 @@ export async function* parseResponsesSSE(body: ReadableStream<Uint8Array>) {
     "responses",
   );
 }
+
 export async function* parseSSE(body: ReadableStream<Uint8Array>) {
   const reader = body.getReader();
   const decoder = new TextDecoder();

@@ -765,10 +765,7 @@ async function handler(
       error.code === "P2002"
     )
       return json({ error: "Dữ liệu đã tồn tại." }, 409);
-    console.error(
-      "API request failed",
-      error instanceof Error ? error.name : "UnknownError",
-    );
+    console.error("API request failed", error);
     return json({ error: "Không thể xử lý yêu cầu. Vui lòng thử lại." }, 500);
   }
 }
