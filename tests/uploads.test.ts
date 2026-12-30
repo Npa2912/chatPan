@@ -60,3 +60,30 @@ it.each(["\0binary", "  "])(
     ).rejects.toMatchObject({ status: 400 });
   },
 );
+
+it("reads a small valid text PDF and preserves the bytes for download", async () => {
+  const content = "BT /F1 14 Tf 20 60 Td (ChatPan test) Tj ET\n";
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /MediaBox [0 0 200 100] /Contents 5 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    "<< /Length " + content.length + " >>\nstream\n" + content + "endstream",
+  ];
+  let pdf = "%PDF-1.4\n";
+  let xref = "xref\n0 6\n0000000000 65535 f \n";
+  objects.forEach((object, index) => {
+    xref += String(pdf.length).padStart(10, "0") + " 00000 n \n";
+    pdf += index + 1 + " 0 obj\n" + object + "\nendobj\n";
+  });
+  pdf +=
+    xref +
+    "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n" +
+    pdf.length +
+    "\n%%EOF\n";
+  const result = await parseUpload(
+    new File([pdf], "sample.pdf", { type: "application/pdf" }),
+  );
+  expect(result.text).toContain("ChatPan test");
+  expect(result.data.toString()).toEqual(pdf);
+});
