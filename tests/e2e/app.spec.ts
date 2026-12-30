@@ -425,3 +425,149 @@ test("chat separates speakers, renders saved generated images and removes the in
     await page.request.delete("/api/me", { headers: { origin } });
   }
 });
+
+test("searches message bodies, shows the latest 500 turns and reuses a library file without leaking a draft after logout", async ({
+  page,
+}) => {
+  const address = email();
+  const registered = await page.request.post("/api/auth/register", {
+    headers: { origin },
+    data: { name: "Workspace", email: address, password },
+  });
+  expect(registered.ok()).toBe(true);
+  const user = await registered.json();
+  try {
+    const c = await db.conversation.create({
+      data: { userId: user.id, title: "Lịch học" },
+    });
+    await db.message.createMany({
+      data: Array.from({ length: 502 }, (_, i) => ({
+        conversationId: c.id,
+        role: i % 2 ? "assistant" : "user",
+        content: i === 501 ? "Từ khóa Kyoto" : "Dòng " + i,
+        createdAt: new Date(Date.now() - 600000 + i * 1000),
+      })),
+    });
+    const recent = await (
+      await page.request.get("/api/conversations/" + c.id)
+    ).json();
+    expect(recent.messages).toHaveLength(500);
+    expect(recent.messages[0].content).toBe("Dòng 2");
+    expect(recent.messages.at(-1).content).toContain("Kyoto");
+    await page.goto("/");
+    await expect(page.getByText("Workspace", { exact: true })).toBeVisible();
+    await page.keyboard.press("Control+k");
+    const search = page.getByLabel("Tìm cuộc trò chuyện");
+    await expect(search).toBeFocused();
+    await search.fill("Kyoto");
+    await expect(page.getByRole("button", { name: "Lịch học" })).toBeVisible();
+    await search.fill("UnknownCity");
+    await expect(page.getByText("Không tìm thấy kết quả.")).toBeVisible();
+    await page.getByLabel("Xóa tìm kiếm").click();
+    await page.getByLabel("Tạo thư mục").click();
+    await page.getByLabel("Tên thư mục").fill("Ngoại ngữ");
+    await page.getByRole("button", { name: "Lưu", exact: true }).click();
+    await expect(
+      page.getByText("Ngoại ngữ", { exact: true }).first(),
+    ).toBeVisible();
+    await page.getByLabel("Tùy chọn Lịch học").click();
+    await page.getByRole("button", { name: "Đổi tên" }).click();
+    await page
+      .getByLabel("Tên cuộc trò chuyện", { exact: true })
+      .fill("Kế hoạch ôn thi");
+    await page.getByRole("button", { name: "Lưu", exact: true }).click();
+    await expect(
+      page.getByRole("button", { name: "Kế hoạch ôn thi" }),
+    ).toBeVisible();
+    await page.locator("input[type=file]").setInputFiles({
+      name: "notes.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("Hello"),
+    });
+    await page.getByLabel("Bỏ notes.txt").click();
+    await page.getByRole("button", { name: "Thư viện tệp" }).click();
+    await page.getByLabel("Dùng notes.txt trong chat").click();
+    await expect(page.getByLabel("Bỏ notes.txt")).toBeVisible();
+    await page.getByLabel("Tin nhắn", { exact: true }).fill("Nội dung riêng");
+    await page.getByLabel("Tài khoản", { exact: true }).click();
+    await page.getByRole("button", { name: "Đăng xuất", exact: true }).click();
+    await expect(
+      page.getByRole("button", { name: "Tạo không gian của bạn" }),
+    ).toBeVisible();
+    await expect(page.getByLabel("Tin nhắn", { exact: true })).toHaveValue("");
+    await expect(page.getByLabel("Bỏ notes.txt")).toHaveCount(0);
+  } finally {
+    await db.user.deleteMany({ where: { id: user.id } });
+  }
+});
+
+test("mobile guest can choose a prompt and return from password recovery", async ({
+  page,
+}) => {
+  await page.goto("/");
+  for (const width of [320, 375, 390, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: width < 390 ? 640 : 900 });
+    await expect(
+      page.getByRole("button", { name: "Tạo không gian của bạn" }),
+    ).toBeVisible();
+    expect(
+      await page.evaluate(() =>
+        [
+          ...document.querySelectorAll(
+            ".chat-view, .composer-bottom, .topbar, .suggestions",
+          ),
+        ].every((el) => el.scrollWidth <= el.clientWidth + 1),
+      ),
+    ).toBe(true);
+  }
+  await page.setViewportSize({ width: 375, height: 752 });
+  await page.getByRole("button", { name: /Lập trình/ }).click();
+  const draft = page.getByRole("textbox", { name: "Tin nhắn" });
+  await expect(draft).toHaveValue(/JavaScript/);
+  await page.getByRole("button", { name: "Phân tích sâu" }).click();
+  await expect(
+    page.getByRole("button", { name: "Phân tích sâu" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await page.getByLabel("Gửi tin nhắn").click();
+  await page.getByRole("button", { name: "Hiện mật khẩu" }).click();
+  await expect(page.getByLabel("Mật khẩu", { exact: true })).toHaveAttribute(
+    "type",
+    "text",
+  );
+  await page.getByRole("button", { name: "Quên mật khẩu?" }).click();
+  await page.getByRole("button", { name: "Quay lại đăng nhập" }).click();
+  await expect(page.getByLabel("Mật khẩu", { exact: true })).toHaveAttribute(
+    "type",
+    "password",
+  );
+  await page.keyboard.press("Escape");
+  await expect(draft).toHaveValue(/JavaScript/);
+});
+
+test("admin stats and profile preferences survive a missing provider", async ({
+  page,
+}) => {
+  const registered = await page.request.post("/api/auth/register", {
+    headers: { origin },
+    data: { name: "Admin fixture", email: email(), password },
+  });
+  const account = await registered.json();
+  try {
+    const saved = await page.request.patch("/api/me", {
+      headers: { origin },
+      data: { name: "Test", systemPrompt: "Nói ngắn gọn." },
+    });
+    expect(saved.ok()).toBe(true);
+    const profile = await (await page.request.get("/api/me")).json();
+    expect(profile.settings.systemPrompt).toBe("Nói ngắn gọn.");
+    await db.user.update({
+      where: { id: account.id },
+      data: { role: "ADMIN" },
+    });
+    const result = await page.request.get("/api/admin");
+    expect(result.ok()).toBe(true);
+    expect((await result.json()).users).toBeGreaterThan(0);
+  } finally {
+    await page.request.delete("/api/me", { headers: { origin } });
+  }
+});

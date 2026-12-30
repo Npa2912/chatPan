@@ -38,7 +38,8 @@ export async function parseUpload(file: File) {
     if (data.subarray(0, 5).toString() !== "%PDF-")
       throw new HttpError(400, "PDF không hợp lệ.");
     const pdf = (await import("pdf-parse/lib/pdf-parse.js")).default;
-    text = (await pdf(data)).text;
+    // pdf.js expects typed-array slice semantics. Node Buffer.slice shares storage.
+    text = (await pdf(new Uint8Array(data))).text;
   } else if (ext === "docx")
     text = (await mammoth.extractRawText({ buffer: data })).value;
   else if (ext === "xlsx") {
@@ -56,6 +57,11 @@ export async function parseUpload(file: File) {
     throw new HttpError(
       400,
       "Hỗ trợ JPEG, PNG, WebP, PDF, DOCX, TXT, CSV và XLSX.",
+    );
+  if (text.includes("\0") || !text.trim())
+    throw new HttpError(
+      400,
+      "Không đọc được văn bản. Với bản quét, hãy gửi ảnh từng trang.",
     );
   if (text.length > 200000)
     throw new HttpError(400, "Văn bản vượt giới hạn 200.000 ký tự.");

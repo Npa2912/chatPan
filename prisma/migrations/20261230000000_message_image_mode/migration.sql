@@ -1,0 +1,1 @@
+ALTER TABLE "Message" ADD COLUMN "imageMode" TEXT NOT NULL DEFAULT 'vision';

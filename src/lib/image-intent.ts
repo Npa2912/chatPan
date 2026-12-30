@@ -16,6 +16,12 @@ export function wantsImage(content: string, task: ChatTask = "auto") {
     .replace(/\b(?:anhr|anh3)\b/g, "anh")
     .replace(/\b(?:vex|ve4)\b/g, "ve")
     .replace(/\b(?:hinhf|hinh2)\b/g, "hinh");
+  if (
+    /\b(?:anh|hinh|tranh)\s+(?:huong\b|(?:bang ai\s+)?(?:la gi|nhu the nao|co mat phi|can model nao|co ton phi|mat bao lau)\b)/u.test(
+      command,
+    )
+  )
+    return false;
   return /^(?:(?:hay|giup toi|giup minh|ban hay|lam on|toi muon|minh muon|ban co the|please|can you|could you)\s+)*(?:(?:tao|ve|thiet ke|dung)\s+(?:(?:cho|giup)\s+(?:toi|minh|to)\s+)?(?:(?:mot|1|buc|tam|hinh)\s+)*(?:anh|hinh|tranh)\b|(?:generate|create|draw|paint)\s+(?:(?:me|an?|the)\s+)*(?:image|picture|photo|illustration|painting)\b)/u.test(
     command,
   );

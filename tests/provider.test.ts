@@ -169,3 +169,16 @@ describe("Provider adapter — explicit mocked upstream tests", () => {
     expect(output.join("")).toBe("ok");
   });
 });
+
+it.each(["content_filter", "length"])(
+  "does not mistake %s for a complete chat answer",
+  async (reason) => {
+    const data = JSON.stringify({ choices: [{ finish_reason: reason }] });
+    await expect(async () => {
+      for await (const token of parseSSE(
+        stream(["data: " + data + "\n\ndata: [DONE]\n"]),
+      ))
+        void token;
+    }).rejects.toMatchObject({ code: "provider_incomplete" });
+  },
+);

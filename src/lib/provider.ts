@@ -23,8 +23,7 @@ export class ProviderError extends HttpError {
 }
 const wireSchema = z.enum(["responses", "chat_completions"]);
 const probeCache = new Map<string, number>();
-let modelListCache: { ids: Set<string>; exp: number } | null = null;
-const MODEL_CACHE_TTL = 10 * 60 * 1000;
+const PROBE_TTL = 5 * 60 * 1000;
 
 export function providerConfig() {
   const openaiKey =
@@ -104,7 +103,6 @@ function upstreamError(
     ].includes(code || "")
   ) {
     probeCache.clear();
-    modelListCache = null;
   }
   const detail = status ? ` (HTTP ${status})` : "";
   if (code === "organization_verification_required")
@@ -254,8 +252,6 @@ export async function provider(
       headers: {
         Authorization: `Bearer ${key}`,
         "Content-Type": "application/json",
-        "User-Agent": "codex_cli_rs/0.171.0 (Windows; x86_64)",
-        originator: "codex_cli_rs",
       },
       body: body ? JSON.stringify(body) : undefined,
       redirect: "error",
@@ -318,28 +314,36 @@ export async function models(signal?: AbortSignal) {
       "invalid_response",
       "Danh sách model không hợp lệ.",
     );
-  const preferred = process.env.DEFAULT_CHAT_MODEL || "gpt-6.3-astra";
-  const list = data.data
-    .filter((m: { id?: unknown } | null) => m && typeof m.id === "string")
-    .map((m: { id: string }) => ({
-      id: m.id,
-      default: m.id === preferred,
-      wireApi: wireApi(m.id),
-      access: "verified" as const,
-      capabilities: "Sẵn sàng",
-    }));
-  modelListCache = {
-    ids: new Set(list.map((m: { id: string }) => m.id)),
-    exp: Date.now() + MODEL_CACHE_TTL,
-  };
-  return list;
+  const ids = new Set<string>();
+  for (const entry of data.data) {
+    const id = entry?.id;
+    if (typeof id === "string" && id.trim() && id.length <= 200) ids.add(id);
+  }
+  const configured = process.env.DEFAULT_CHAT_MODEL?.trim();
+  const preferred = [
+    configured,
+    "gpt-6.3-astra",
+    "gpt-6.1-sol",
+    "gpt-4.1",
+  ].find((id) => id && ids.has(id));
+  const now = Date.now();
+  for (const [key, expiry] of probeCache)
+    if (expiry <= now) probeCache.delete(key);
+  return Array.from(ids, (id) => {
+    const verified = (probeCache.get(accessKey(id)) ?? 0) > now;
+    return {
+      id,
+      default: id === preferred,
+      wireApi: wireApi(id),
+      access: verified ? "verified" : "unverified",
+      capabilities: verified ? "Đã kiểm tra chat" : "Chưa kiểm tra",
+    };
+  });
 }
 
 export async function requireModel(model: string, signal?: AbortSignal) {
-  if (!modelListCache || modelListCache.exp < Date.now()) {
-    await models(signal);
-  }
-  if (!modelListCache?.ids.has(model))
+  const list = await models(signal);
+  if (!list.some((entry) => entry.id === model))
     throw new HttpError(400, "Model không có trong danh sách nhà cung cấp.");
 }
 
@@ -401,7 +405,6 @@ export function chatRequest(
       input,
       stream: true,
       store: false,
-      reasoning: { effort: "low" },
       ...(maxOutputTokens ? { max_output_tokens: maxOutputTokens } : {}),
     },
   };
@@ -427,8 +430,31 @@ export async function openChat(
 }
 
 export async function validateModelAccess(model: string, signal: AbortSignal) {
-  await requireModel(model, signal);
-  probeCache.set(accessKey(model), Date.now() + MODEL_CACHE_TTL);
+  signal.throwIfAborted();
+  const key = accessKey(model);
+  if ((probeCache.get(key) ?? 0) <= Date.now()) {
+    await requireModel(model, signal);
+    const { deltas, protocol } = await openChat(
+      model,
+      [{ role: "user", content: "Reply with only OK." }],
+      signal,
+      256,
+    );
+    let receivedText = false;
+    // Read through the final event. A provider can deny access mid-stream.
+    for await (const delta of deltas) {
+      if (delta.trim()) receivedText = true;
+    }
+    signal.throwIfAborted();
+    if (!receivedText)
+      throw new ProviderError(
+        "invalid_response",
+        "Model chưa trả về văn bản.",
+        null,
+        protocol,
+      );
+    probeCache.set(key, Date.now() + PROBE_TTL);
+  }
   return { id: model, wireApi: wireApi(model), access: "verified" };
 }
 
@@ -676,7 +702,15 @@ export async function* parseSSE(body: ReadableStream<Uint8Array>) {
         }
         if (data?.error)
           throw upstreamError(null, data.error.code, "chat_completions");
-        if (data?.choices?.[0]?.finish_reason) finished = true;
+        const reason = data?.choices?.[0]?.finish_reason;
+        if (reason === "length" || reason === "content_filter")
+          throw new ProviderError(
+            "provider_incomplete",
+            "Phản hồi đã bị cắt ngắn.",
+            null,
+            "chat_completions",
+          );
+        if (reason) finished = true;
         const delta = data?.choices?.[0]?.delta?.content;
         if (typeof delta === "string") yield delta;
       }

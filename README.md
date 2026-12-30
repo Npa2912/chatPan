@@ -4,6 +4,13 @@
 
 Đây là phiên bản cốt lõi hoạt động với PostgreSQL thật. **Chưa phải toàn bộ sản phẩm production theo master prompt**: adapter OpenAI hỗ trợ Responses API và Chat Completions; kiểm thử live vẫn cần key và quyền mạng được áp dụng vào runtime, xem bảng xác minh bên dưới.
 
+## Trải nghiệm trò chuyện
+
+- Nhấn Ctrl + K hoặc ⌘ + K để tìm cả tiêu đề lẫn nội dung. Có thể dùng lại tệp từ thư viện và sao chép riêng từng khối mã.
+- Nút **Phân tích sâu** bổ sung hướng dẫn kiểm tra giả định, phép tính và giải thích kết luận. Model giữ cấu hình suy luận của nhà cung cấp.
+- Khi câu lệnh tạo ảnh được nhận diện, nút **Tạo ảnh** sáng lên. Bấm lại để gửi dưới dạng văn bản. Không gửi lại tự động yêu cầu bị từ chối.
+- Chạy `npm run db:migrate` trước khi khởi động bản mới. Cột `Message.imageMode` ghi lại lựa chọn OCR cho các tin nhắn mới. Tin nhắn cũ thiếu thông tin này được gán `vision`. Mỗi lượt ưu tiên các tệp mới nhất, tối đa 16 tệp và 4 ảnh Vision trong ngữ cảnh.
+
 ## Chạy trên máy phát triển
 
 Cần Node.js 24, npm, Docker Compose (hoặc PostgreSQL 17 riêng). Tùy chọn OCR: Tesseract 5 và gói ngôn ngữ.
@@ -78,7 +85,7 @@ node scripts/admin.mjs your-email@example.com
 | Production build / lint / TypeScript                                       | Có lệnh kiểm tra và CI; kết quả lần chạy được báo trong bàn giao                                                                                 |
 | Vercel / phục hồi cloud task mới                                           | Có hướng dẫn, chưa triển khai hoặc kiểm thử môi trường mới                                                                                       |
 
-Các phần chưa triển khai: web search trực tiếp (không có toggle giả), image editing, provider image URL tải từ xa, OCR PDF scan nhiều trang, tool execution, OAuth, dashboard quản trị đầy đủ (quản lý user, balance, audit lỗi chi tiết), streaming usage token, đổi model mặc định từ admin UI, tóm tắt context tự động, sửa tin nhắn tại chỗ và pagination trong UI. Nút bút ở tin nhắn hiện **dùng lại nội dung** để gửi mới, không sửa lịch sử. Backend trả 100 hội thoại gần nhất và 500 tin nhắn đầu; history gửi AI dùng tối đa 40 tin nhắn gần đây, 60.000 ký tự chat và 60.000 ký tự tài liệu; chưa có pagination hoặc tokenizer theo model.
+Các phần chưa triển khai: web search trực tiếp (không có toggle giả), image editing, provider image URL tải từ xa, OCR PDF scan nhiều trang, tool execution, OAuth, dashboard quản trị đầy đủ (quản lý user, balance, audit lỗi chi tiết), streaming usage token, đổi model mặc định từ admin UI, tóm tắt context tự động, sửa tin nhắn tại chỗ và pagination trong UI. Nút bút ở tin nhắn hiện **dùng lại nội dung** để gửi mới, không sửa lịch sử. Backend trả 100 hội thoại gần nhất và 500 tin nhắn mới nhất; history gửi AI dùng tối đa 40 tin nhắn gần đây, 60.000 ký tự chat và 60.000 ký tự tài liệu; chưa có pagination hoặc tokenizer theo model.
 
 Giới hạn vận hành: nội dung tài liệu được parse trong request có giới hạn kích thước, chưa có worker sandbox, antivirus hoặc bảo vệ hoàn chỉnh trước archive bomb. Không nên mở upload công khai ở quy mô lớn trước khi thêm worker/resource isolation. File/ảnh nằm trong PostgreSQL phù hợp quy mô nhỏ; cần object storage và chính sách retention/backup cho production lớn. Regenerate giữ phản hồi cũ nếu request bị từ chối hoặc luồng mới thất bại; chỉ thay phản hồi cũ khi lần tạo lại hoàn tất. Rate limit đăng nhập có bucket tổng thể để không tin header IP có thể bị giả mạo; nên thêm edge/WAF trước khi mở công khai.
 
@@ -140,7 +147,7 @@ E2E_PRODUCTION=true npm run test:e2e
 npm audit --omit=dev
 ```
 
-Unit/integration cần PostgreSQL test và Tesseract cho bài OCR. Các bài integration tự tạo và xóa tài khoản fixture; chỉ chạy trên database phát triển/test. Playwright cục bộ dùng `/usr/bin/chromium`; trong CI dùng Chromium cài qua `npx playwright install --with-deps chromium`. Các bài chat mock không tạo chi phí API.
+Unit/integration cần PostgreSQL test và Tesseract cho bài OCR. Các bài integration tự tạo và xóa tài khoản fixture; chỉ chạy trên database phát triển/test. Cài Chromium bằng `npx playwright install --with-deps chromium` hoặc đặt `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` trỏ tới bản có sẵn. Các bài chat mock không tạo chi phí API.
 
 Prisma 7 dùng JS driver adapter `pg`. Các script `db:generate`/`db:migrate` dùng generator và WASM schema engine chính thức từ npm để tránh tải native engine trên máy có network restrictions. Chúng phụ thuộc API nội bộ đã khóa phiên bản; khi nâng Prisma cần nâng đồng bộ package, kiểm thử migration mới và migration lặp lại. Integrity từ lockfile và TLS vẫn được giữ nguyên; không tắt kiểm tra checksum hoặc TLS.
 

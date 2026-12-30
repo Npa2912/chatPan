@@ -12,10 +12,11 @@
     "test:e2e": "playwright test",
     "db:migrate": "node scripts/migrate.mjs",
     "db:generate": "node scripts/generate.mjs",
-    "test:provider:live": "vitest run --config vitest.live.config.ts tests/live/openai.live.ts",
-    "test:image:live": "vitest run --config vitest.live.config.ts tests/live/image-generation.live.ts"
+    "test:provider:live": "vitest run --config vitest.live.config.mts tests/live/openai.live.ts",
+    "test:image:live": "vitest run --config vitest.live.config.mts tests/live/image-generation.live.ts"
   },
   "dependencies": {
+    "@fontsource-variable/manrope": "^6.0.0",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
     "@radix-ui/react-dialog": "^1.3.1",
@@ -63,12 +64,19 @@
     "prettier": "^3.10.1",
     "tailwindcss": "^4.1.0",
     "typescript": "^5.9.0",
-    "vitest": "^3.2.0"
+    "vitest": "^5.1.2"
   },
   "overrides": {
     "katex": "$katex",
     "exceljs": {
-      "uuid": "11.1.1"
+      "uuid": "11.1.1",
+      "unzipper": "0.12.5"
+    },
+    "@prisma/config": {
+      "effect": "3.22.6"
+    },
+    "prisma": {
+      "mysql2": "3.27.0"
     }
   }
 }

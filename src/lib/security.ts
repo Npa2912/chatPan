@@ -78,5 +78,5 @@ export async function rateLimit(key: string, limit: number, seconds: number) {
   >`INSERT INTO "RateLimit" ("key", "count", "expiresAt") VALUES (${bucket}, 1, ${new Date(Date.now() + seconds * 2000)}) ON CONFLICT ("key") DO UPDATE SET "count" = "RateLimit"."count" + 1 RETURNING "count"`;
   if (rows[0].count > limit)
     throw new HttpError(429, "Quá nhiều yêu cầu. Vui lòng thử lại sau.");
-  await db.$executeRaw`DELETE FROM "RateLimit" WHERE "expiresAt" < NOW()`;
+  await db.$executeRaw`DELETE FROM "RateLimit" WHERE "expiresAt" < (NOW() AT TIME ZONE 'UTC')`;
 }
