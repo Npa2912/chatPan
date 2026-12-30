@@ -1,6 +1,7 @@
 import "@fontsource-variable/manrope";
 import type { Metadata } from "next";
 import "./globals.css";
+import "./pip.css";
 import "katex/dist/katex.min.css";
 import "highlight.js/styles/github-dark.css";
 export const metadata: Metadata = {

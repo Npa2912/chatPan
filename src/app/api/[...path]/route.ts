@@ -552,6 +552,7 @@ async function handler(
         account.id,
         settings?.systemPrompt,
         input.detailed,
+        account.name,
       );
       await requireModel(input.model, request.signal);
       const upstreamAbort = new AbortController();

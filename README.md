@@ -6,6 +6,9 @@
 
 ## Trải nghiệm trò chuyện
 
+- Píp là robot đồng hành ở màn hình chào, với nền sao và hiệu ứng con trỏ từ bản demo. Chạm để chào, chạm hai lần để robot lăn, gửi tin nhắn đầu tiên để kéo màn hình hội thoại. Có thể tắt hiệu ứng và giọng chào; hỗ trợ chế độ giảm chuyển động.
+- Píp lấy tên gọi từ tên hiển thị của tài khoản đã đăng nhập (với tên Việt Nam, lấy tên cuối), không suy đoán từ email. Xưng Píp, gọi đúng tên trong hội thoại. Trình duyệt cần hỗ trợ đọc văn bản và có thao tác của người dùng trước khi phát giọng chào. Không thay đổi dữ liệu tài khoản hay yêu cầu migration mới cho tính năng này.
+
 - Nhấn Ctrl + K hoặc ⌘ + K để tìm cả tiêu đề lẫn nội dung. Có thể dùng lại tệp từ thư viện và sao chép riêng từng khối mã.
 - Nút **Phân tích sâu** bổ sung hướng dẫn kiểm tra giả định, phép tính và giải thích kết luận. Model giữ cấu hình suy luận của nhà cung cấp.
 - Khi câu lệnh tạo ảnh được nhận diện, nút **Tạo ảnh** sáng lên. Bấm lại để gửi dưới dạng văn bản. Không gửi lại tự động yêu cầu bị từ chối.
