@@ -53,6 +53,9 @@ import {
   ChevronRight,
   Volume2,
   VolumeX,
+  Orbit as OrbitIcon,
+  Pause,
+  Play,
 } from "lucide-react";
 import { Mark } from "./orbit";
 import { PipLayer, PipSky, PipBadge, type PipAction } from "./pip";
@@ -902,9 +905,28 @@ export default function ChatPan() {
               <PanelLeft size={20} />
             </button>
           )}
-          {account && section === "chat" ? (
-            <div className="top-model">
-              <Sparkles size={16} className="gold" />
+          <span className="page-title">
+            {section === "chat" ? (
+              <>
+                <span className="mobile-brand">
+                  chat<span className="gold">Pan</span>
+                </span>
+                <span className="desktop-title">
+                  <Sparkles size={16} className="gold" /> Trợ lý AI
+                </span>
+              </>
+            ) : section === "images" ? (
+              "Image Studio"
+            ) : section === "files" ? (
+              "Thư viện tệp"
+            ) : section === "admin" ? (
+              "Quản trị"
+            ) : (
+              "Tổng quan"
+            )}
+          </span>
+          {account && section === "chat" && (
+            <div className="top-model pip-model">
               <select
                 aria-label="Chọn model"
                 value={model}
@@ -936,65 +958,8 @@ export default function ChatPan() {
                 </button>
               )}
             </div>
-          ) : (
-            <span className="page-title">
-              {section === "chat" ? (
-                <>
-                  <span className="mobile-brand">
-                    chat<span className="gold">Pan</span>
-                  </span>
-                  <span className="desktop-title">
-                    <Sparkles size={16} className="gold" /> Trợ lý AI
-                  </span>
-                </>
-              ) : section === "images" ? (
-                "Image Studio"
-              ) : section === "files" ? (
-                "Thư viện tệp"
-              ) : section === "admin" ? (
-                "Quản trị"
-              ) : (
-                "Tổng quan"
-              )}
-            </span>
           )}
-          <div className="top-links">
-            {account && (
-              <span className="private">
-                <LockKeyhole size={14} /> Riêng tư
-              </span>
-            )}
-            {section === "chat" && (
-              <>
-                <button
-                  className="icon"
-                  aria-label={
-                    effects ? "Tạm dừng hiệu ứng sao" : "Bật hiệu ứng sao"
-                  }
-                  aria-pressed={effects && !reducedMotion}
-                  title="Hiệu ứng sao"
-                  onClick={() => setEffects((v) => !v)}
-                >
-                  <Sparkles size={18} />
-                </button>
-                <button
-                  className="icon sound"
-                  aria-label={
-                    pipVoice ? "Tắt giọng chào Píp" : "Bật giọng chào Píp"
-                  }
-                  aria-pressed={pipVoice}
-                  onClick={() => {
-                    if (pipVoice) pipTrigger.current?.("mute");
-                    setPipVoice(!pipVoice);
-                  }}
-                >
-                  {pipVoice ? <Volume2 size={18} /> : <VolumeX size={18} />}
-                </button>
-              </>
-            )}
-            <button className="icon" aria-label="Đổi giao diện" onClick={theme}>
-              {light ? <Moon size={19} /> : <Sun size={19} />}
-            </button>
+          <div className="pip-account-access">
             {account ? (
               <button
                 className="avatar"
@@ -1019,6 +984,57 @@ export default function ChatPan() {
                   Đăng nhập <ArrowRight size={16} />
                 </button>
               )
+            )}
+          </div>
+          <div className="top-links">
+            {section === "chat" && (
+              <>
+                <button
+                  className="effects-switch"
+                  aria-label={
+                    effects ? "Tạm dừng hiệu ứng sao" : "Bật hiệu ứng sao"
+                  }
+                  aria-pressed={effects && !reducedMotion}
+                  title="Hiệu ứng sao"
+                  onClick={() => setEffects((v) => !v)}
+                >
+                  <OrbitIcon size={16} />
+                  <span>Hiệu ứng</span>
+                  {effects && !reducedMotion ? (
+                    <Pause size={11} className="switch-symbol" />
+                  ) : (
+                    <Play size={11} className="switch-symbol" />
+                  )}
+                </button>
+                <button
+                  className="icon sound"
+                  aria-label={
+                    pipVoice ? "Tắt giọng chào Píp" : "Bật giọng chào Píp"
+                  }
+                  aria-pressed={pipVoice}
+                  onClick={() => {
+                    if (pipVoice) pipTrigger.current?.("mute");
+                    setPipVoice(!pipVoice);
+                  }}
+                >
+                  {pipVoice ? <Volume2 size={18} /> : <VolumeX size={18} />}
+                </button>
+              </>
+            )}
+            <button className="icon" aria-label="Đổi giao diện" onClick={theme}>
+              {light ? <Moon size={19} /> : <Sun size={19} />}
+            </button>
+            {section === "chat" && (
+              <button
+                className="welcome-login pip-new-chat"
+                aria-label="Chat mới"
+                title="Cuộc trò chuyện mới"
+                onClick={newChat}
+                disabled={busy || uploading}
+              >
+                <Plus size={16} />
+                <span>Chat mới</span>
+              </button>
             )}
           </div>
         </header>
@@ -1060,21 +1076,9 @@ export default function ChatPan() {
                     onClick={playPip}
                   />
                   <h1>
-                    {account ? (
-                      <>
-                        Hello, <span>{givenName || "bạn"}!</span>
-                      </>
-                    ) : (
-                      <>
-                        Mọi ý tưởng <span>bắt đầu từ đây.</span>
-                      </>
-                    )}
+                    Mọi ý tưởng <span>bắt đầu từ đây.</span>
                   </h1>
-                  <p>
-                    {account
-                      ? `Hôm nay Píp có thể giúp ${givenName || "bạn"} việc gì?`
-                      : "Bạn muốn khám phá điều gì cùng Píp?"}
-                  </p>
+                  <p>Bạn muốn khám phá điều gì cùng chatPan?</p>
                 </motion.section>
               ) : (
                 <div
@@ -1245,7 +1249,7 @@ export default function ChatPan() {
                       placeholder={
                         task === "image"
                           ? "Mô tả ảnh bạn muốn tạo…"
-                          : `Hỏi Píp bất cứ điều gì…`
+                          : "Hỏi chatPan bất cứ điều gì…"
                       }
                       aria-label="Tin nhắn"
                       rows={1}

@@ -1209,9 +1209,6 @@ body {
 .pip-stage .pip-slot:focus-visible {
   outline: 2px solid var(--gold);
 }
-.pip-stage .pip-slot:before {
-  inset: 0 -30%;
-}
 .pip-stage .pip-layer {
   pointer-events: none;
 }
@@ -1240,5 +1237,87 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .pip-layer {
     pointer-events: none;
+  }
+}
+
+/* Keep the selected demo's visible UI for both anonymous and signed-in users. */
+.app:not(.light) .start-view .composer {
+  border-color: #d5ad67a6;
+}
+.app .pip-account-access {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+}
+.app .pip-account-access .welcome-login {
+  padding: 7px 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.app .pip-account-access .avatar {
+  width: 32px;
+  height: 32px;
+}
+.app .pip-model {
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 5px 9px;
+  font-size: 12px;
+  min-width: 0;
+}
+.app .pip-model select {
+  max-width: 180px;
+}
+.app .pip-model > svg {
+  color: var(--muted);
+  pointer-events: none;
+}
+.app .pip-new-chat {
+  white-space: nowrap;
+}
+@media (max-width: 760px) {
+  .app .pip-model {
+    padding: 3px 6px;
+  }
+  .app .pip-model select {
+    max-width: 86px;
+    font-size: 11px;
+  }
+  .app .pip-account-access .avatar {
+    width: 28px;
+    height: 28px;
+  }
+  .app .pip-new-chat {
+    padding: 8px;
+  }
+  .app .pip-new-chat span {
+    display: none;
+  }
+  .app .pip-account-access .welcome-login {
+    padding: 6px;
+    white-space: nowrap;
+  }
+  .app .pip-account-access .welcome-login svg {
+    display: none;
+  }
+  .app .topbar {
+    gap: 6px;
+  }
+  .app .top-links {
+    gap: 3px;
+  }
+  .app .topbar:has(.pip-model) .page-title {
+    display: none;
+  }
+}
+@media (max-width: 360px) {
+  .app .topbar .icon.sound {
+    width: 27px;
+  }
+  .app .pip-model select {
+    max-width: 65px;
+  }
+  .app .pip-account-access .welcome-login {
+    font-size: 11px;
   }
 }

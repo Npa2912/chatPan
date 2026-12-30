@@ -73,7 +73,9 @@ test("Píp greets the current account, tumbles, pulls once, and keeps normal cha
   });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Hello, An!" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Mọi ý tưởng bắt đầu từ đây." }),
+  ).toBeVisible();
   await expect(page.locator(".pip-layer #hi text")).toHaveText("Hello An!");
   await page.getByRole("button", { name: "Chào Píp: Hello An!" }).click();
   await expect
@@ -110,7 +112,7 @@ test("Píp greets the current account, tumbles, pulls once, and keeps normal cha
   name = "Trần Thị Nhung";
   await page.reload();
   await expect(
-    page.getByRole("heading", { name: "Hello, Nhung!" }),
+    page.getByRole("heading", { name: "Mọi ý tưởng bắt đầu từ đây." }),
   ).toBeVisible();
   await expect(page.locator(".pip-layer #hi text")).toHaveText("Hello Nhung!");
   await page.setViewportSize({ width: 390, height: 844 });
