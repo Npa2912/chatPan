@@ -33,3 +33,13 @@ it("honors explicit task selection", () => {
   expect(wantsImage("Lionel Messi", "image")).toBe(true);
   expect(wantsImage("taoj anhr messi", "text")).toBe(false);
 });
+
+it.each([
+  "Tạo ảnh hưởng tới người khác như thế nào?",
+  "Tạo ảnh bằng AI là gì?",
+  "Tạo ảnh có mất phí không?",
+  "Vẽ hình như thế nào?",
+  "Tạo ảnh cần model nào?",
+])("doesn't bill informational prompts as image generation: %s", (prompt) => {
+  expect(wantsImage(prompt)).toBe(false);
+});

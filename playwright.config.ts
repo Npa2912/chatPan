@@ -5,7 +5,7 @@ export default defineConfig({
   use: {
     baseURL: "http://localhost:3000",
     launchOptions: {
-      executablePath: process.env.CI ? undefined : "/usr/bin/chromium",
+      executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
       args: ["--no-sandbox"],
     },
   },

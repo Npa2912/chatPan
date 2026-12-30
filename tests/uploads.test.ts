@@ -38,3 +38,25 @@ describe("Secure upload parsing", () => {
     ).rejects.toThrow("Hỗ trợ");
   });
 });
+
+it("loads actual XLSX workbooks including Vietnamese text and numbers", async () => {
+  const { default: ExcelJS } = await import("exceljs");
+  const workbook = new ExcelJS.Workbook();
+  workbook.addWorksheet("Học tập").addRow(["Số bài", 12]);
+  const bytes = await workbook.xlsx.writeBuffer();
+  const file = await parseUpload(
+    new File([new Uint8Array(bytes)], "test.xlsx"),
+  );
+  expect(file.text).toContain("Học tập");
+  expect(file.text).toContain("Số bài");
+  expect(file.text).toContain("12");
+});
+
+it.each(["\0binary", "  "])(
+  "rejects unreadable or empty text instead of persisting it",
+  async (text) => {
+    await expect(
+      parseUpload(new File([text], "test.txt")),
+    ).rejects.toMatchObject({ status: 400 });
+  },
+);

@@ -36,19 +36,35 @@ import {
   ArrowRight,
   LoaderCircle,
   ShieldCheck,
-  Globe,
+  Brain,
+  Lightbulb,
+  GraduationCap,
+  CodeXml,
+  CircleHelp,
+  RefreshCw,
+  ArrowUpRight,
+  Eye,
+  EyeOff,
+  FolderPlus,
+  MessageSquarePlus,
+  ArrowDown,
+  LockKeyhole,
   FileText,
   ChevronRight,
 } from "lucide-react";
-import Markdown from "react-markdown";
+import { Mark, Orbit } from "./orbit";
+import { MessageContent } from "./message-content";
 import { wantsImage, type ChatTask } from "@/lib/image-intent";
 import { Dialog } from "./ui/dialog";
 import { useProviderModels } from "./use-provider-models";
 import { motion, useReducedMotion } from "framer-motion";
-import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
-import rehypeKatex from "rehype-katex";
-import rehypeHighlight from "rehype-highlight";
+type AdminStats = {
+  users: number;
+  conversations: number;
+  requests: number;
+  usage: { model: string; success: boolean; _count: number }[];
+  models: { id: string }[] | null;
+};
 type Account = {
   id: string;
   name: string;
@@ -80,12 +96,25 @@ async function api(path: string, method = "GET", data?: unknown) {
     headers: data ? { "Content-Type": "application/json" } : undefined,
     body: data ? JSON.stringify(data) : undefined,
   });
-  const result = await res.json();
+  const result = await res.json().catch(() => {
+    throw new Error("Máy chủ không trả về dữ liệu hợp lệ. Hãy thử lại.");
+  });
   if (!res.ok) throw new Error(result.error || "Yêu cầu thất bại.");
   return result;
 }
 export default function ChatPan() {
   const reducedMotion = useReducedMotion();
+  const [detailed, setDetailed] = useState(false);
+  const [help, setHelp] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [editing, setEditing] = useState<Conversation | "folder" | null>(null);
+  const [matches, setMatches] = useState<Conversation[] | null>(null);
+  const [showJump, setShowJump] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const thread = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const openSequence = useRef(0);
   const [account, setAccount] = useState<Account | null>(null),
     [loading, setLoading] = useState(true),
     [authMode, setAuthMode] = useState("login"),
@@ -122,13 +151,12 @@ export default function ChatPan() {
     [settings, setSettings] = useState(false);
   const [imagePrompt, setImagePrompt] = useState(""),
     [imageBusy, setImageBusy] = useState(false),
-    [admin, setAdmin] = useState<unknown>(null),
+    [admin, setAdmin] = useState<AdminStats | null>(null),
     [tokenAction, setTokenAction] = useState<{
       purpose: string;
       token: string;
     } | null>(null);
   const abort = useRef<AbortController | null>(null),
-    end = useRef<HTMLDivElement>(null),
     input = useRef<HTMLTextAreaElement>(null),
     fileInput = useRef<HTMLInputElement>(null);
   const refresh = useCallback(async () => {
@@ -152,7 +180,7 @@ export default function ChatPan() {
       }
       if (a) {
         setAccount(a);
-        refresh().catch(() => {});
+        refresh().catch((e) => setError(e.message));
         loadModels();
       }
       setLoading(false);
@@ -163,8 +191,47 @@ export default function ChatPan() {
     };
   }, [refresh, loadModels]);
   useEffect(() => {
-    end.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, busy]);
+    if (follow.current && thread.current)
+      thread.current.scrollTop = thread.current.scrollHeight;
+  }, [messages, busy, section]);
+  useEffect(() => {
+    const el = input.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = el.scrollHeight + "px";
+  }, [text, section]);
+  useEffect(() => {
+    function shortcut(e: KeyboardEvent) {
+      if (document.querySelector('[role="dialog"]')) return;
+      if (e.key === "Escape") setSidebar(false);
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCollapsed(false);
+        setSidebar(window.innerWidth <= 760);
+        requestAnimationFrame(() => searchRef.current?.focus());
+      }
+    }
+    document.addEventListener("keydown", shortcut);
+    return () => document.removeEventListener("keydown", shortcut);
+  }, []);
+  const query = search.trim();
+  useEffect(() => {
+    if (!query || !account) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      api("conversations?search=" + encodeURIComponent(query))
+        .then((data) => {
+          if (!cancelled) setMatches(data);
+        })
+        .catch((e) => {
+          if (!cancelled) setError(e.message);
+        });
+    }, 240);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [query, account, conversations]);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(""), 4000);
@@ -175,9 +242,19 @@ export default function ChatPan() {
     localStorage.setItem("chatpan-theme", light ? "dark" : "light");
   }
   async function openConversation(id: string) {
-    if (busy) return;
+    if (busy || uploading) return;
+    const seq = ++openSequence.current;
     try {
       const c = await api("conversations/" + id);
+      if (seq !== openSequence.current) return;
+      follow.current = true;
+      setShowJump(false);
+      if (id !== active) {
+        setText("");
+        setAttachments([]);
+        setTask("auto");
+        setImageMode("vision");
+      }
       setActive(id);
       setMessages(c.messages);
       setSection("chat");
@@ -188,14 +265,20 @@ export default function ChatPan() {
     }
   }
   function newChat() {
-    if (busy) return;
+    if (busy || uploading) return;
+    ++openSequence.current;
+    follow.current = true;
+    setShowJump(false);
+    setError("");
+    setTask("auto");
+    setImageMode("vision");
     setActive(null);
     setMessages([]);
     setAttachments([]);
     setText("");
     setSection("chat");
     setSidebar(false);
-    input.current?.focus();
+    requestAnimationFrame(() => input.current?.focus());
   }
   async function patchConversation(c: Conversation, data: unknown) {
     try {
@@ -206,6 +289,7 @@ export default function ChatPan() {
     }
   }
   async function deleteConversation(id: string) {
+    if (busy || uploading) return;
     if (!confirm("Xóa vĩnh viễn cuộc trò chuyện này?")) return;
     try {
       await api("conversations/" + id, "DELETE");
@@ -216,12 +300,14 @@ export default function ChatPan() {
     }
   }
   async function navigate(next: string) {
-    setSection(next);
     setSidebar(false);
-    if (!account) {
+    if (!account && next !== "chat") {
       setAuthOpen(true);
       return;
     }
+    ++openSequence.current;
+    setSection(next);
+    setError("");
     try {
       if (next === "files") setFiles(await api("files"));
       if (next === "images") setImages(await api("images"));
@@ -231,11 +317,20 @@ export default function ChatPan() {
     }
   }
   async function upload(list: FileList | File[] | null) {
-    if (!list) return;
+    if (!list?.length || uploading || busy) return;
+    if (attachments.length + list.length > 4) {
+      setError("Mỗi tin nhắn có thể đính kèm tối đa 4 tệp.");
+      if (fileInput.current) fileInput.current.value = "";
+      return;
+    }
     if (!account) {
+      if (fileInput.current) fileInput.current.value = "";
       setAuthOpen(true);
       return;
     }
+    ++openSequence.current;
+    setSection("chat");
+    setTask("auto");
     setUploading(true);
     setError("");
     try {
@@ -256,9 +351,13 @@ export default function ChatPan() {
     }
   }
   async function send(regenerate = false) {
-    if (busy || uploading) return;
+    if (busy || uploading || abort.current) return;
     if (!account) {
       setAuthOpen(true);
+      return;
+    }
+    if (!regenerate && wantsImage(text, task) && attachments.length) {
+      setError("Hãy bỏ tệp đính kèm để tạo ảnh hoặc tắt chế độ Tạo ảnh.");
       return;
     }
     if (!regenerate && !model && !wantsImage(text, task)) {
@@ -266,8 +365,11 @@ export default function ChatPan() {
       return;
     }
     if (!regenerate && !text.trim() && !attachments.length) return;
-    const content = text,
-      attached = attachments;
+    ++openSequence.current;
+    follow.current = true;
+    setShowJump(false);
+    const content = regenerate ? "" : text,
+      attached = regenerate ? [] : attachments;
     const controller = new AbortController();
     abort.current = controller;
     setBusy(true);
@@ -279,6 +381,7 @@ export default function ChatPan() {
         : wantsImage(content, task),
     );
     setError("");
+    let accepted = false;
     let id = active;
     try {
       if (!id) {
@@ -315,12 +418,14 @@ export default function ChatPan() {
           regenerate,
           imageMode,
           task,
+          detailed,
         }),
       });
       if (!response.ok) {
         const result = await response.json();
         throw new Error(result.error);
       }
+      accepted = true;
       const assistantId = crypto.randomUUID();
       setMessages((current) => [
         ...current,
@@ -334,16 +439,19 @@ export default function ChatPan() {
       ]);
       const reader = response.body!.getReader(),
         decoder = new TextDecoder();
-      let buffer = "";
+      let buffer = "",
+        streamError = "";
+      let completed = false;
       while (true) {
         const { value, done } = await reader.read();
         buffer += decoder.decode(value, { stream: !done });
         const lines = buffer.split("\n");
-        buffer = lines.pop() || "";
+        buffer = done ? "" : lines.pop() || "";
         for (const line of lines) {
           if (!line) continue;
           const data = JSON.parse(line);
-          if (data.error) setError(data.error);
+          if (data.error) streamError = data.error;
+          if (data.done) completed = data.success === true;
           if (data.delta)
             setMessages((current) =>
               current.map((m) =>
@@ -355,26 +463,34 @@ export default function ChatPan() {
         }
         if (done) break;
       }
+      if (!completed || streamError)
+        setError(streamError || "Phản hồi bị gián đoạn. Bạn có thể thử lại.");
     } catch (e) {
       if ((e as Error).name !== "AbortError") {
-        setError((e as Error).message);
-        if (!regenerate) {
-          setText((current) => current || content);
-          setAttachments((current) => (current.length ? current : attached));
-        }
+        setError(
+          accepted
+            ? "Phản hồi bị gián đoạn. Bạn có thể thử lại."
+            : (e as Error).message,
+        );
+      }
+      if (!accepted && !regenerate) {
+        setText((current) => current || content);
+        setAttachments((current) => (current.length ? current : attached));
       }
     } finally {
-      setBusy(false);
-      abort.current = null;
       await refresh().catch(() => {});
       if (id) {
         const c = await api("conversations/" + id).catch(() => null);
         if (c) setMessages(c.messages);
       }
+      setBusy(false);
+      abort.current = null;
     }
   }
   async function auth(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (authBusy) return;
+    setAuthBusy(true);
     setError("");
     const data = new FormData(event.currentTarget);
     try {
@@ -397,26 +513,31 @@ export default function ChatPan() {
         remember: data.get("remember") === "on",
       });
       setAccount(await api("me"));
+      setAuthMode("login");
+      setShowPassword(false);
       setAuthOpen(false);
       await refresh();
       await loadModels();
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setAuthBusy(false);
     }
   }
   async function logout() {
     abort.current?.abort();
-    await api("auth/logout", "POST");
-    setAccount(null);
-    setConversations([]);
-    setMessages([]);
-    setActive(null);
-    setSettings(false);
-    setSection("chat");
-    resetModels();
+    try {
+      await api("auth/logout", "POST");
+      resetModels();
+      // Discard every private draft, cached file and pending request.
+      location.replace(location.pathname);
+    } catch (e) {
+      setError((e as Error).message);
+    }
   }
   async function generate(event: FormEvent) {
     event.preventDefault();
+    if (imageBusy || !imagePrompt.trim()) return;
     setImageBusy(true);
     setError("");
     try {
@@ -440,9 +561,15 @@ export default function ChatPan() {
     a.click();
     URL.revokeObjectURL(url);
   }
-  const visible = conversations.filter((c) =>
-    c.title.toLowerCase().includes(search.toLowerCase()),
-  );
+  const visible = query ? (matches ?? []) : conversations;
+  const welcome = !messages.length;
+  const autoImage = wantsImage(text);
+  const imageIntent = wantsImage(text, task);
+  function choosePrompt(prompt: string) {
+    setText(prompt);
+    setTask("auto");
+    input.current?.focus();
+  }
   return (
     <div
       className={`app ${light ? "light" : ""} ${collapsed ? "collapsed" : ""}`}
@@ -457,7 +584,7 @@ export default function ChatPan() {
       )}
       <aside className={`sidebar ${sidebar ? "open" : ""}`}>
         <div className="brand">
-          <Sparkles className="brand-icon" />
+          <Mark size={34} />
           <span>
             chat<span className="gold">Pan</span>
           </span>
@@ -476,23 +603,44 @@ export default function ChatPan() {
             <X size={18} />
           </button>
         </div>
-        <div className="workspace">
-          <div className="workspace-icon">P</div>
-          <div>
-            <strong>Không gian cá nhân</strong>
-            <small>Your Personal AI Universe</small>
-          </div>
-          <ChevronDown size={15} />
-        </div>
-        <button className="new-chat" onClick={newChat}>
-          <Plus size={17} /> Cuộc trò chuyện mới <kbd>↵</kbd>
+        <button
+          className="new-chat"
+          onClick={newChat}
+          disabled={busy || uploading}
+        >
+          <MessageSquarePlus size={18} /> Cuộc trò chuyện mới
         </button>
+        <label className="search">
+          <Search size={17} />
+          <input
+            ref={searchRef}
+            placeholder="Tìm trò chuyện"
+            aria-label="Tìm cuộc trò chuyện"
+            value={search}
+            maxLength={200}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setMatches(null);
+            }}
+          />
+          {search ? (
+            <button
+              className="icon"
+              aria-label="Xóa tìm kiếm"
+              onClick={() => setSearch("")}
+            >
+              <X size={14} />
+            </button>
+          ) : (
+            <kbd>Ctrl K</kbd>
+          )}
+        </label>
         <nav>
           {[
-            [LayoutDashboard, "dashboard", "Tổng quan"],
             [MessageSquare, "chat", "Trò chuyện"],
             [ImageIcon, "images", "Image Studio"],
             [FolderOpen, "files", "Thư viện tệp"],
+            [LayoutDashboard, "dashboard", "Tổng quan"],
           ].map(([Icon, key, label]) => {
             const I = Icon as typeof Search;
             return (
@@ -503,93 +651,73 @@ export default function ChatPan() {
               >
                 <I size={18} />
                 {label as string}
-                {key === "images" && <span className="badge">AI</span>}
               </button>
             );
           })}
         </nav>
-        <label className="search">
-          <Search size={16} />
-          <input
-            placeholder="Tìm cuộc trò chuyện"
-            aria-label="Tìm cuộc trò chuyện"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-          <kbd>⌘ K</kbd>
-        </label>
         <div className="history">
-          <div className="section-label">
-            <span>
-              <FolderOpen size={14} /> Thư mục
-            </span>
-            <button
-              className="icon"
-              aria-label="Tạo thư mục"
-              onClick={async () => {
-                if (!account) {
-                  setAuthOpen(true);
-                  return;
-                }
-                const name = prompt("Tên thư mục");
-                if (name)
-                  try {
-                    await api("folders", "POST", { name });
-                    await refresh();
-                  } catch (e) {
-                    setError((e as Error).message);
-                  }
-              }}
-            >
-              <Plus size={15} />
-            </button>
-          </div>
-          {folders.map((f) => (
-            <details key={f.id}>
-              <summary>
-                <FolderOpen size={14} />
-                {f.name}
-              </summary>
-              {visible
-                .filter((c) => c.folderId === f.id)
-                .map((c) => (
-                  <button
-                    className="folder-conversation"
-                    key={c.id}
-                    onClick={() => openConversation(c.id)}
-                  >
-                    {c.title}
-                  </button>
-                ))}
-            </details>
-          ))}
-          <div className="section-label">
-            <span>
-              <Pin size={14} /> Đã ghim
-            </span>
-            <span>{conversations.filter((c) => c.pinned).length}</span>
-          </div>
-          {visible
-            .filter((c) => c.pinned)
-            .map((c) => (
-              <button
-                className="history-title"
-                key={c.id}
-                onClick={() => openConversation(c.id)}
-              >
-                <MessageSquare size={14} />
-                <span>{c.title}</span>
-              </button>
-            ))}
+          {account && !query && (
+            <>
+              <div className="section-label">
+                <span>Thư mục</span>
+                <button
+                  className="icon"
+                  aria-label="Tạo thư mục"
+                  onClick={() => {
+                    setError("");
+                    setEditing("folder");
+                  }}
+                >
+                  <FolderPlus size={16} />
+                </button>
+              </div>
+              {!folders.length && (
+                <button
+                  className="folder-conversation"
+                  onClick={() => {
+                    setError("");
+                    setEditing("folder");
+                  }}
+                >
+                  <Plus size={15} />
+                  Thêm thư mục
+                </button>
+              )}
+              {folders.map((f) => (
+                <details key={f.id}>
+                  <summary>
+                    <FolderOpen size={14} />
+                    {f.name}
+                  </summary>
+                  {visible
+                    .filter((c) => c.folderId === f.id)
+                    .map((c) => (
+                      <button
+                        className="folder-conversation"
+                        key={c.id}
+                        onClick={() => openConversation(c.id)}
+                      >
+                        {c.title}
+                      </button>
+                    ))}
+                </details>
+              ))}
+            </>
+          )}
           <div className="section-label recent">
-            <span>Lịch sử trò chuyện</span>
-            <Plus size={14} />
+            <span>{query ? "Kết quả tìm kiếm" : "Lịch sử trò chuyện"}</span>
           </div>
-          {!conversations.length && (
+          {!visible.length && (
             <p className="empty-history">
-              Ý tưởng lớn bắt đầu từ
-              <br />
-              một cuộc trò chuyện nhỏ.
+              {query
+                ? !account
+                  ? "Đăng nhập để tìm trong lịch sử."
+                  : matches
+                    ? "Không tìm thấy kết quả."
+                    : "Đang tìm…"
+                : account
+                  ? "Chưa có cuộc trò chuyện nào."
+                  : "Đăng nhập để lưu và xem lại các cuộc trò chuyện."}
             </p>
           )}
           {visible.map((c) => (
@@ -597,17 +725,31 @@ export default function ChatPan() {
               key={c.id}
               className={`history-item ${active === c.id ? "active" : ""}`}
             >
-              <button onClick={() => openConversation(c.id)}>
-                <MessageSquare size={15} />
+              <button
+                disabled={busy || uploading}
+                onClick={() => openConversation(c.id)}
+              >
+                {c.pinned ? (
+                  <Pin size={15} className="gold" />
+                ) : (
+                  <MessageSquare size={15} />
+                )}
                 <span>{c.title}</span>
               </button>
-              <details className="conversation-menu">
+              <details
+                className="conversation-menu"
+                name="thread-options"
+                onBlur={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget))
+                    event.currentTarget.open = false;
+                }}
+              >
                 <summary aria-label={"Tùy chọn " + c.title}>···</summary>
                 <div>
                   <button
                     onClick={() => {
-                      const title = prompt("Tên cuộc trò chuyện", c.title);
-                      if (title) patchConversation(c, { title });
+                      setError("");
+                      setEditing(c);
                     }}
                   >
                     <Pencil size={14} />
@@ -643,21 +785,34 @@ export default function ChatPan() {
           ))}
         </div>
         <div className="sidebar-bottom">
-          <div className="free-note">
-            <span className="status-dot" /> Không gian cho mọi ý tưởng{" "}
-            <Sparkles size={14} />
-          </div>
+          <button
+            className="sidebar-help"
+            onClick={() => {
+              setSidebar(false);
+              setHelp(true);
+            }}
+          >
+            <CircleHelp size={17} />
+            Hướng dẫn sử dụng
+          </button>
           <button
             className="profile"
-            onClick={() => (account ? setSettings(true) : setAuthOpen(true))}
+            onClick={() => {
+              setError("");
+              setSidebar(false);
+              if (account) setSettings(true);
+              else setAuthOpen(true);
+            }}
           >
             <span className="avatar">
-              {account?.name.slice(0, 1).toUpperCase() || "P"}
+              {account?.name.slice(0, 1).toUpperCase() || (
+                <LockKeyhole size={16} />
+              )}
             </span>
             <span>
-              <strong>{account?.name || "Chào mừng đến chatPan"}</strong>
+              <strong>{account?.name || "Đăng nhập"}</strong>
               <small>
-                {account ? "Tài khoản cá nhân" : "Đăng nhập để bắt đầu"}
+                {account ? "Tài khoản cá nhân" : "Đồng bộ lịch sử trò chuyện"}
               </small>
             </span>
             <Settings size={17} />
@@ -682,46 +837,96 @@ export default function ChatPan() {
               <PanelLeft size={20} />
             </button>
           )}
-          <div className="top-model">
-            <select
-              aria-label="Chọn model"
-              value={model}
-              disabled={validatingModel || busy}
-              onChange={(e) => selectModel(e.target.value)}
-            >
-              <option value="" disabled>
-                {validatingModel ? "Đang xác minh model…" : "Chọn model AI"}
-              </option>
-              {modelList.map((m) => (
-                <option key={m.id}>{m.id}</option>
-              ))}
-            </select>
-            <span className="model-label">AI ASSISTANT</span>
-          </div>
-          <div className="top-links">
-            <button
-              onClick={() =>
-                setNotice(
-                  "chatPan · Trợ lý cá nhân. Xem README để cấu hình nhà cung cấp và triển khai.",
-                )
-              }
-            >
-              Hướng dẫn <ChevronRight size={13} />
-            </button>
-            <span className="private">
-              <ShieldCheck size={14} />
-              Không gian riêng tư
+          {account && section === "chat" ? (
+            <div className="top-model">
+              <Sparkles size={16} className="gold" />
+              <select
+                aria-label="Chọn model"
+                value={model}
+                disabled={validatingModel || busy}
+                onChange={(e) => {
+                  setError("");
+                  selectModel(e.target.value);
+                }}
+              >
+                <option value="" disabled>
+                  {validatingModel ? "Đang kết nối…" : "Chọn model AI"}
+                </option>
+                {modelList.map((m) => (
+                  <option key={m.id}>{m.id}</option>
+                ))}
+              </select>
+              <ChevronDown size={15} />
+              {providerError && (
+                <button
+                  className="icon"
+                  aria-label="Kết nối lại AI"
+                  disabled={busy}
+                  onClick={() => {
+                    setError("");
+                    loadModels();
+                  }}
+                >
+                  <RefreshCw size={16} />
+                </button>
+              )}
+            </div>
+          ) : (
+            <span className="page-title">
+              {section === "chat" ? (
+                <>
+                  <span className="mobile-brand">
+                    chat<span className="gold">Pan</span>
+                  </span>
+                  <span className="desktop-title">
+                    <Sparkles size={16} className="gold" /> Trợ lý AI
+                  </span>
+                </>
+              ) : section === "images" ? (
+                "Image Studio"
+              ) : section === "files" ? (
+                "Thư viện tệp"
+              ) : section === "admin" ? (
+                "Quản trị"
+              ) : (
+                "Tổng quan"
+              )}
             </span>
+          )}
+          <div className="top-links">
+            {account && (
+              <span className="private">
+                <LockKeyhole size={14} /> Riêng tư
+              </span>
+            )}
             <button className="icon" aria-label="Đổi giao diện" onClick={theme}>
-              {light ? <Moon size={18} /> : <Sun size={18} />}
+              {light ? <Moon size={19} /> : <Sun size={19} />}
             </button>
-            <button
-              className="avatar"
-              aria-label="Tài khoản"
-              onClick={() => (account ? setSettings(true) : setAuthOpen(true))}
-            >
-              {account?.name[0]?.toUpperCase() || "P"}
-            </button>
+            {account ? (
+              <button
+                className="avatar"
+                aria-label="Tài khoản"
+                onClick={() => {
+                  setError("");
+                  setSettings(true);
+                }}
+              >
+                {account.name[0]?.toUpperCase()}
+              </button>
+            ) : (
+              !loading && (
+                <button
+                  className="welcome-login"
+                  aria-label="Đăng nhập · Tạo không gian của bạn"
+                  onClick={() => {
+                    setError("");
+                    setAuthOpen(true);
+                  }}
+                >
+                  Đăng nhập <ArrowRight size={16} />
+                </button>
+              )
+            )}
           </div>
         </header>
         {notice && (
@@ -730,7 +935,7 @@ export default function ChatPan() {
             {notice}
           </div>
         )}
-        {error && (
+        {error && !settings && !authOpen && !tokenAction && !editing && (
           <div role="alert" className="error-banner">
             {error}
             <button
@@ -743,87 +948,49 @@ export default function ChatPan() {
           </div>
         )}
         {section === "chat" && (
-          <>
-            <div
-              className={`chat-scroll ${!messages.length ? "welcome-scroll" : ""}`}
-            >
-              {!messages.length ? (
-                <motion.section
-                  className="welcome"
-                  initial={reducedMotion ? false : { opacity: 0, y: 8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.35 }}
-                >
-                  <div className="eyebrow">
-                    <span className="status-dot" /> KHÔNG GIAN AI CỦA RIÊNG BẠN
-                  </div>
-                  <div className="welcome-symbol">
-                    <Sparkles size={38} strokeWidth={1.5} />
-                  </div>
-                  <h1>
-                    Mọi ý tưởng đều có
-                    <br />
-                    một <span>khởi đầu.</span>
-                  </h1>
-                  <p>
-                    Hỏi điều bạn tò mò. Tạo điều bạn tưởng tượng.
-                    <br />
-                    Cùng chatPan, khám phá những khả năng mới.
-                  </p>
-                  <div className="suggestions">
-                    {[
-                      [
-                        Sparkles,
-                        "Khơi nguồn sáng tạo",
-                        "Lên ý tưởng cho dự án tiếp theo",
-                        "Gợi ý 5 ý tưởng sáng tạo cho một dự án cá nhân về công nghệ.",
-                      ],
-                      [
-                        FileText,
-                        "Làm việc thông minh",
-                        "Tóm tắt, phân tích và viết tốt hơn",
-                        "Hướng dẫn tôi cách tóm tắt một tài liệu hiệu quả.",
-                      ],
-                      [
-                        Globe,
-                        "Khám phá kiến thức",
-                        "Biến câu hỏi lớn thành điều dễ hiểu",
-                        "Giải thích trí tuệ nhân tạo bằng một ví dụ gần gũi.",
-                      ],
-                    ].map(([Icon, title, description, prompt]) => {
-                      const I = Icon as typeof Sparkles;
-                      return (
-                        <button
-                          key={title as string}
-                          onClick={() => {
-                            setText(prompt as string);
-                            input.current?.focus();
-                          }}
-                        >
-                          <I size={20} />
-                          <strong>{title as string}</strong>
-                          <small>{description as string}</small>
-                          <ArrowRight className="suggestion-arrow" size={16} />
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {!loading && !account && (
-                    <button
-                      className="welcome-login"
-                      onClick={() => setAuthOpen(true)}
-                    >
-                      Tạo không gian của bạn <ArrowRight size={15} />
-                    </button>
+          <div className={welcome ? "chat-view start-view" : "chat-view"}>
+            {welcome ? (
+              <motion.section
+                className="welcome"
+                initial={reducedMotion ? false : { opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.35 }}
+              >
+                <Orbit />
+                <h1>
+                  {account ? (
+                    <>
+                      Xin chào, <span>{account.name.split(/\s+/).at(-1)}!</span>
+                    </>
+                  ) : (
+                    <>
+                      Mọi ý tưởng <span>bắt đầu từ đây.</span>
+                    </>
                   )}
-                </motion.section>
-              ) : (
+                </h1>
+                <p>
+                  {account
+                    ? "Hôm nay mình có thể giúp gì cho bạn?"
+                    : "Bạn muốn khám phá điều gì cùng chatPan?"}
+                </p>
+              </motion.section>
+            ) : (
+              <div
+                className="chat-scroll"
+                ref={thread}
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  follow.current =
+                    el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+                  setShowJump(!follow.current);
+                }}
+              >
                 <div className="messages">
                   {messages.map((m, i) => (
                     <article key={m.id} className={`message ${m.role}`}>
                       <div className="message-avatar">
                         {m.role === "assistant" ? (
-                          <Sparkles size={18} />
+                          <Mark size={28} />
                         ) : (
                           account?.name[0]
                         )}
@@ -841,17 +1008,16 @@ export default function ChatPan() {
                           </time>
                           {m.role === "assistant" && <span>AI</span>}
                         </div>
-                        <div className="markdown">
-                          <Markdown
-                            remarkPlugins={[remarkGfm, remarkMath]}
-                            rehypePlugins={[rehypeKatex, rehypeHighlight]}
-                          >
-                            {m.content ||
-                              (generatingImage
+                        <MessageContent
+                          text={
+                            m.content ||
+                            (m.role === "assistant"
+                              ? generatingImage
                                 ? "Đang tạo ảnh…"
-                                : "Đang suy nghĩ…")}
-                          </Markdown>
-                        </div>
+                                : "Đang suy nghĩ…"
+                              : "")
+                          }
+                        />
                         {m.attachmentIds.map((id) => (
                           <a
                             className="message-attachment"
@@ -868,8 +1034,10 @@ export default function ChatPan() {
                           <button
                             aria-label="Sao chép tin nhắn"
                             onClick={() =>
-                              navigator.clipboard
-                                .writeText(m.content)
+                              (
+                                navigator.clipboard?.writeText(m.content) ??
+                                Promise.reject()
+                              )
                                 .then(() => setNotice("Đã sao chép."))
                                 .catch(() =>
                                   setError("Không thể truy cập clipboard."),
@@ -889,6 +1057,17 @@ export default function ChatPan() {
                               <Pencil size={14} />
                             </button>
                           )}
+                          {m.role === "user" &&
+                            i === messages.length - 1 &&
+                            !busy && (
+                              <button
+                                aria-label="Thử trả lời lại"
+                                onClick={() => send(true)}
+                              >
+                                <RotateCcw size={14} />
+                                Thử lại
+                              </button>
+                            )}
                           {m.role === "assistant" &&
                             i === messages.length - 1 && (
                               <button
@@ -903,11 +1082,23 @@ export default function ChatPan() {
                       </div>
                     </article>
                   ))}
-                  <div ref={end} />
                 </div>
-              )}
-            </div>
+              </div>
+            )}
             <div className="composer-wrap">
+              {!welcome && showJump && (
+                <button
+                  className="jump"
+                  aria-label="Đến tin nhắn cuối"
+                  onClick={() => {
+                    if (thread.current)
+                      thread.current.scrollTop = thread.current.scrollHeight;
+                  }}
+                >
+                  <ArrowDown size={18} />
+                </button>
+              )}
+
               <div className="composer">
                 {attachments.length > 0 && (
                   <div className="attachments">
@@ -938,14 +1129,18 @@ export default function ChatPan() {
                   <textarea
                     ref={input}
                     value={text}
-                    onChange={(e) => setText(e.target.value)}
+                    onChange={(e) => {
+                      setText(e.target.value);
+                      if (task === "text" && !wantsImage(e.target.value))
+                        setTask("auto");
+                    }}
                     placeholder={
                       task === "image"
                         ? "Mô tả ảnh bạn muốn tạo…"
-                        : "Hỏi bất cứ điều gì, hoặc bắt đầu một ý tưởng…"
+                        : "Hỏi chatPan bất cứ điều gì…"
                     }
                     aria-label="Tin nhắn"
-                    rows={2}
+                    rows={1}
                     maxLength={24000}
                     onKeyDown={(e) => {
                       if (
@@ -965,6 +1160,56 @@ export default function ChatPan() {
                       }
                     }}
                   />
+                </div>
+                {busy && (
+                  <div className="generation-status" role="status">
+                    <LoaderCircle size={14} className="spin" />
+                    {generatingImage
+                      ? "Đang tạo ảnh, vui lòng đợi…"
+                      : "Đang xử lý yêu cầu…"}
+                  </div>
+                )}
+                <div className="composer-bottom">
+                  <button
+                    className="attach"
+                    title="Đính kèm tối đa 4 tệp, 8 MB mỗi tệp"
+                    aria-label="Đính kèm tệp"
+                    onClick={() => fileInput.current?.click()}
+                    disabled={uploading || busy || task === "image"}
+                  >
+                    {uploading ? (
+                      <LoaderCircle className="spin" size={18} />
+                    ) : (
+                      <Paperclip size={18} />
+                    )}
+                    <span>{uploading ? "Đang tải…" : "Đính kèm"}</span>
+                  </button>
+                  <button
+                    className="image-task"
+                    aria-pressed={imageIntent}
+                    disabled={
+                      busy ||
+                      uploading ||
+                      (!!attachments.length && !imageIntent)
+                    }
+                    onClick={() => {
+                      setTask(
+                        imageIntent ? (autoImage ? "text" : "auto") : "image",
+                      );
+                      input.current?.focus();
+                    }}
+                  >
+                    <ImageIcon size={17} /> Tạo ảnh
+                  </button>
+                  <button
+                    className="deep-task"
+                    aria-pressed={detailed && !imageIntent}
+                    disabled={busy || imageIntent}
+                    title="Yêu cầu model phân tích kỹ, kiểm tra giả định và giải thích kết luận"
+                    onClick={() => setDetailed(!detailed)}
+                  >
+                    <Brain size={17} /> Phân tích sâu
+                  </button>
                   {busy ? (
                     <button
                       className="send"
@@ -986,58 +1231,17 @@ export default function ChatPan() {
                     </button>
                   )}
                 </div>
-                {busy && (
-                  <div className="generation-status" role="status">
-                    <LoaderCircle size={14} className="spin" />
-                    {generatingImage
-                      ? "Đang tạo ảnh, vui lòng đợi…"
-                      : "Đang xử lý yêu cầu…"}
-                  </div>
+                {attachments.some((f) => f.mime.startsWith("image/")) && (
+                  <select
+                    aria-label="Chế độ phân tích ảnh"
+                    className="image-mode"
+                    value={imageMode}
+                    onChange={(e) => setImageMode(e.target.value)}
+                  >
+                    <option value="vision">Vision · gửi hình ảnh</option>
+                    <option value="ocr">OCR · chỉ gửi chữ</option>
+                  </select>
                 )}
-                <div className="composer-bottom">
-                  <button
-                    type="button"
-                    className="image-task"
-                    aria-pressed={task === "image"}
-                    disabled={busy}
-                    onClick={() => setTask(task === "image" ? "auto" : "image")}
-                  >
-                    <ImageIcon size={17} />
-                    Tạo ảnh
-                  </button>
-                  {attachments.some((f) => f.mime.startsWith("image/")) && (
-                    <select
-                      aria-label="Chế độ phân tích ảnh"
-                      className="image-mode"
-                      value={imageMode}
-                      onChange={(e) => setImageMode(e.target.value)}
-                    >
-                      <option value="vision">Vision · chưa xác minh</option>
-                      <option value="ocr">OCR · chỉ trích xuất chữ</option>
-                    </select>
-                  )}
-                  <button
-                    onClick={() => fileInput.current?.click()}
-                    disabled={uploading}
-                  >
-                    <Paperclip size={18} />
-                    {uploading ? "Đang tải…" : "Đính kèm tệp"}
-                    <span className="max-size">8 MB</span>
-                  </button>
-                  <div>
-                    <span className="enter-note">↵ gửi · ⇧ ↵ xuống dòng</span>
-                    <button
-                      className="composer-model"
-                      onClick={() =>
-                        account ? loadModels() : setAuthOpen(true)
-                      }
-                    >
-                      <Sparkles size={15} />
-                      {model || "Kết nối AI"}
-                      <ChevronDown size={14} />
-                    </button>
-                  </div>
-                </div>
                 <input
                   hidden
                   ref={fileInput}
@@ -1047,12 +1251,49 @@ export default function ChatPan() {
                   onChange={(e) => upload(e.target.files)}
                 />
               </div>
-              <p className="disclaimer">
-                <ShieldCheck size={12} /> AI có thể mắc lỗi. Hãy kiểm tra thông
-                tin quan trọng. <span>chatPan · Your Personal AI Universe</span>
-              </p>
             </div>
-          </>
+            {welcome && (
+              <div className="suggestions">
+                {[
+                  {
+                    Icon: Lightbulb,
+                    title: "Lên ý tưởng",
+                    description: "Gợi ý dự án sáng tạo",
+                    prompt:
+                      "Gợi ý 5 dự án công nghệ có thể làm trong một tuần, kèm cách bắt đầu.",
+                  },
+                  {
+                    Icon: GraduationCap,
+                    title: "Học tập",
+                    description: "Giải thích một chủ đề",
+                    prompt:
+                      "Giải thích trí tuệ nhân tạo bằng một ví dụ đời thường, sau đó đố tôi 3 câu.",
+                  },
+                  {
+                    Icon: CodeXml,
+                    title: "Lập trình",
+                    description: "Viết và tối ưu mã",
+                    prompt:
+                      "Hướng dẫn tôi viết một ứng dụng quản lý công việc bằng JavaScript, kèm ví dụ chạy được.",
+                  },
+                ].map(({ Icon, title, description, prompt }) => (
+                  <button key={title} onClick={() => choosePrompt(prompt)}>
+                    <span className="suggestion-icon">
+                      <Icon size={19} />
+                    </span>
+                    <span>
+                      <strong>{title}</strong>
+                      <small>{description}</small>
+                    </span>
+                    <ArrowUpRight className="suggestion-arrow" size={15} />
+                  </button>
+                ))}
+              </div>
+            )}
+            <p className="disclaimer">
+              chatPan có thể mắc lỗi. Hãy kiểm tra thông tin quan trọng.
+            </p>
+          </div>
         )}
         {section === "dashboard" && (
           <section className="content-page">
@@ -1075,7 +1316,7 @@ export default function ChatPan() {
               <div>
                 <Sparkles />
                 <strong>{modelList.length}</strong>
-                <span>Model khả dụng</span>
+                <span>Model trong danh sách</span>
               </div>
             </div>
             <h2>Gần đây</h2>
@@ -1123,11 +1364,33 @@ export default function ChatPan() {
                 </a>
                 <button
                   className="icon"
+                  aria-label={"Dùng " + f.name + " trong chat"}
+                  title="Dùng trong chat"
+                  disabled={busy || uploading}
+                  onClick={() => {
+                    if (attachments.length >= 4) {
+                      setError("Tối đa 4 tệp trong một tin nhắn.");
+                      return;
+                    }
+                    if (!attachments.some((file) => file.id === f.id))
+                      setAttachments((current) => [...current, f]);
+                    setTask("auto");
+                    navigate("chat");
+                    requestAnimationFrame(() => input.current?.focus());
+                  }}
+                >
+                  <MessageSquarePlus size={17} />
+                </button>
+                <button
+                  className="icon"
                   aria-label={"Xóa " + f.name}
                   onClick={async () => {
                     if (confirm("Xóa tệp này?"))
                       try {
                         await api("files/" + f.id, "DELETE");
+                        setAttachments((current) =>
+                          current.filter((file) => file.id !== f.id),
+                        );
                         setFiles(await api("files"));
                       } catch (e) {
                         setError((e as Error).message);
@@ -1158,6 +1421,7 @@ export default function ChatPan() {
             <p>Mô tả thế giới bạn muốn nhìn thấy.</p>
             <form onSubmit={generate} className="studio-form">
               <textarea
+                disabled={imageBusy}
                 aria-label="Mô tả ảnh"
                 value={imagePrompt}
                 onChange={(e) => setImagePrompt(e.target.value)}
@@ -1167,7 +1431,10 @@ export default function ChatPan() {
               />
               <div>
                 <span>1024 × 1024 · model do quản trị viên cấu hình</span>
-                <button className="primary" disabled={imageBusy}>
+                <button
+                  className="primary"
+                  disabled={imageBusy || !imagePrompt.trim()}
+                >
                   {imageBusy ? (
                     <LoaderCircle className="spin" size={17} />
                   ) : (
@@ -1178,9 +1445,8 @@ export default function ChatPan() {
               </div>
             </form>
             <div className="info-card">
-              Tạo ảnh chỉ hoạt động khi nhà cung cấp và DEFAULT_IMAGE_MODEL được
-              cấu hình. Chưa xác minh tạo ảnh, chỉnh sửa ảnh hoặc các tùy chọn
-              chất lượng.
+              Mô tả chủ thể, ánh sáng, màu sắc và phong cách. Ảnh đã tạo sẽ được
+              lưu tại đây.
             </div>
             <div className="image-grid">
               {images.map((image) => (
@@ -1220,15 +1486,147 @@ export default function ChatPan() {
         {section === "admin" && (
           <section className="content-page">
             <h1>Quản trị</h1>
-            <pre>{JSON.stringify(admin, null, 2)}</pre>
+            {admin && (
+              <>
+                <div className="stat-grid">
+                  <div>
+                    <strong>{admin.users}</strong>
+                    <span>Tài khoản</span>
+                  </div>
+                  <div>
+                    <strong>{admin.conversations}</strong>
+                    <span>Hội thoại</span>
+                  </div>
+                  <div>
+                    <strong>{admin.requests}</strong>
+                    <span>Yêu cầu đã ghi nhận</span>
+                  </div>
+                </div>
+                <h2>Thống kê theo model</h2>
+                {admin.usage.map((item) => (
+                  <div
+                    className="list-row"
+                    key={item.model + ":" + item.success}
+                  >
+                    <span>{item.model}</span>
+                    {item.success ? "Thành công" : "Gián đoạn"}{" "}
+                    <strong>{item._count}</strong>
+                  </div>
+                ))}
+                {!admin.usage.length && <p>Chưa ghi nhận yêu cầu.</p>}
+                <h2>Danh sách model</h2>
+                <p>
+                  {admin.models?.map((m) => m.id).join(", ") ||
+                    "Chưa tải được danh sách model."}
+                </p>
+              </>
+            )}
           </section>
         )}
       </main>
+      {help && (
+        <Dialog title="Hướng dẫn sử dụng" onClose={() => setHelp(false)}>
+          <button
+            className="icon modal-close"
+            aria-label="Đóng"
+            onClick={() => setHelp(false)}
+          >
+            <X size={18} />
+          </button>
+          <div className="modal-logo">
+            <Mark />
+            chatPan
+          </div>
+          <h2>Bắt đầu trò chuyện</h2>
+          <ul className="tips">
+            <li>
+              Đăng nhập và chọn model để trò chuyện. Nhấn Enter để gửi, Shift +
+              Enter để xuống dòng.
+            </li>
+            <li>
+              Nhấn Ctrl + K hoặc ⌘ + K để tìm trong tiêu đề và nội dung đã lưu.
+            </li>
+            <li>
+              Đính kèm tối đa 4 tệp, mỗi tệp 8 MB. Chọn OCR nếu chỉ muốn gửi
+              phần chữ trong ảnh.
+            </li>
+            <li>
+              Phân tích sâu yêu cầu model kiểm tra giả định và giải thích kết
+              luận. Chất lượng tùy vào model đang dùng.
+            </li>
+            <li>
+              Nút Tạo ảnh sáng lên khi nhận diện yêu cầu vẽ. Tắt nút này để chỉ
+              nhận văn bản. Nhà cung cấp có thể tính phí khi kiểm tra model, trò
+              chuyện và tạo ảnh.
+            </li>
+          </ul>
+        </Dialog>
+      )}
+      {editing && (
+        <Dialog
+          title={editing === "folder" ? "Tạo thư mục" : "Đổi tên"}
+          onClose={() => setEditing(null)}
+        >
+          <button
+            className="icon modal-close"
+            aria-label="Đóng"
+            onClick={() => setEditing(null)}
+          >
+            <X size={18} />
+          </button>
+          <h2>
+            {editing === "folder" ? "Tạo thư mục" : "Đổi tên cuộc trò chuyện"}
+          </h2>
+          <form
+            onSubmit={async (event) => {
+              event.preventDefault();
+              const name = String(
+                new FormData(event.currentTarget).get("name"),
+              ).trim();
+              if (!name) {
+                setError("Hãy nhập tên.");
+                return;
+              }
+              try {
+                if (editing === "folder")
+                  await api("folders", "POST", { name });
+                else
+                  await api("conversations/" + editing.id, "PATCH", {
+                    title: name,
+                  });
+                await refresh();
+                setEditing(null);
+                setError("");
+              } catch (e) {
+                setError((e as Error).message);
+              }
+            }}
+          >
+            <label>
+              {editing === "folder" ? "Tên thư mục" : "Tên cuộc trò chuyện"}
+              <input
+                name="name"
+                required
+                maxLength={editing === "folder" ? 80 : 120}
+                defaultValue={editing === "folder" ? "" : editing.title}
+              />
+            </label>
+            <button className="primary">Lưu</button>
+          </form>
+          {error && (
+            <p role="alert" className="form-error">
+              {error}
+            </p>
+          )}
+        </Dialog>
+      )}
       {(authOpen || tokenAction) && (
         <Dialog
           title="Tài khoản chatPan"
           onClose={() => {
             setAuthOpen(false);
+            setShowPassword(false);
+            setError("");
             setTokenAction(null);
           }}
         >
@@ -1237,13 +1635,15 @@ export default function ChatPan() {
             aria-label="Đóng"
             onClick={() => {
               setAuthOpen(false);
+              setShowPassword(false);
+              setError("");
               setTokenAction(null);
             }}
           >
             <X size={20} />
           </button>
           <div className="modal-logo">
-            <Sparkles size={29} />
+            <Mark />
             chatPan
           </div>
           {tokenAction ? (
@@ -1258,7 +1658,14 @@ export default function ChatPan() {
                   });
                   setNotice(result.message);
                   setTokenAction(null);
-                  setAuthOpen(true);
+                  setError("");
+                  const updated = await api("me").catch(() => null);
+                  if (updated) setAccount(updated);
+                  else if (account) location.replace("/");
+                  else {
+                    setAuthMode("login");
+                    setAuthOpen(true);
+                  }
                 } catch (e) {
                   setError((e as Error).message);
                 }
@@ -1288,15 +1695,17 @@ export default function ChatPan() {
             <>
               <h2>
                 {authMode === "register"
-                  ? "Một vũ trụ mới bắt đầu."
+                  ? "Tạo tài khoản"
                   : authMode === "forgot"
-                    ? "Tìm lại tài khoản."
-                    : "Chào mừng trở lại."}
+                    ? "Đặt lại mật khẩu"
+                    : "Chào mừng trở lại"}
               </h2>
               <p>
                 {authMode === "register"
                   ? "Tạo tài khoản để lưu ý tưởng của riêng bạn."
-                  : "Tiếp tục khám phá cùng chatPan."}
+                  : authMode === "forgot"
+                    ? "Nhập email để nhận liên kết đặt lại mật khẩu."
+                    : "Đăng nhập để tiếp tục cuộc trò chuyện."}
               </p>
               <form onSubmit={auth}>
                 {authMode === "register" && (
@@ -1314,6 +1723,7 @@ export default function ChatPan() {
                   Email
                   <input
                     name="email"
+                    placeholder="ban@example.com"
                     type="email"
                     autoComplete="email"
                     required
@@ -1321,11 +1731,12 @@ export default function ChatPan() {
                   />
                 </label>
                 {authMode !== "forgot" && (
-                  <label>
-                    Mật khẩu
+                  <div className="password-wrap">
+                    <label htmlFor="password">Mật khẩu</label>
                     <input
+                      id="password"
                       name="password"
-                      type="password"
+                      type={showPassword ? "text" : "password"}
                       autoComplete={
                         authMode === "login"
                           ? "current-password"
@@ -1336,7 +1747,17 @@ export default function ChatPan() {
                       required
                       placeholder="Ít nhất 10 ký tự"
                     />
-                  </label>
+                    <button
+                      type="button"
+                      className="icon"
+                      aria-label={
+                        showPassword ? "Ẩn mật khẩu" : "Hiện mật khẩu"
+                      }
+                      onClick={() => setShowPassword(!showPassword)}
+                    >
+                      {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                    </button>
+                  </div>
                 )}
                 {authMode === "register" && (
                   <label>
@@ -1356,12 +1777,19 @@ export default function ChatPan() {
                       <input type="checkbox" name="remember" defaultChecked />
                       Ghi nhớ tôi
                     </label>
-                    <button type="button" onClick={() => setAuthMode("forgot")}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthMode("forgot");
+                        setError("");
+                        setShowPassword(false);
+                      }}
+                    >
                       Quên mật khẩu?
                     </button>
                   </div>
                 )}
-                <button className="primary">
+                <button className="primary" disabled={authBusy}>
                   {authMode === "register"
                     ? "Tạo tài khoản"
                     : authMode === "forgot"
@@ -1373,17 +1801,24 @@ export default function ChatPan() {
               <button
                 className="auth-switch"
                 onClick={() => {
-                  setAuthMode(authMode === "register" ? "login" : "register");
+                  setAuthMode(authMode === "login" ? "register" : "login");
+                  setShowPassword(false);
                   setError("");
                 }}
               >
                 {authMode === "register"
                   ? "Đã có tài khoản? Đăng nhập"
-                  : "Chưa có tài khoản? Đăng ký"}
+                  : authMode === "forgot"
+                    ? "Quay lại đăng nhập"
+                    : "Chưa có tài khoản? Đăng ký"}
               </button>
             </>
           )}
-          {error && <p className="form-error">{error}</p>}
+          {error && (
+            <p role="alert" className="form-error">
+              {error}
+            </p>
+          )}
         </Dialog>
       )}
       {settings && account && (
@@ -1443,7 +1878,7 @@ export default function ChatPan() {
             <button onClick={theme}>
               {light ? <Moon size={16} /> : <Sun size={16} />}Đổi giao diện
             </button>
-            <button onClick={exportChat}>
+            <button disabled={!messages.length || busy} onClick={exportChat}>
               <Download size={16} />
               Xuất hội thoại hiện tại
             </button>
@@ -1495,7 +1930,11 @@ export default function ChatPan() {
               Xóa tài khoản
             </button>
           </div>
-          {error && <p className="form-error">{error}</p>}
+          {error && (
+            <p role="alert" className="form-error">
+              {error}
+            </p>
+          )}
         </Dialog>
       )}
     </div>

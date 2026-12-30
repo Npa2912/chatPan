@@ -57,6 +57,11 @@ export async function parseUpload(file: File) {
       400,
       "Hỗ trợ JPEG, PNG, WebP, PDF, DOCX, TXT, CSV và XLSX.",
     );
+  if (text.includes("\0") || !text.trim())
+    throw new HttpError(
+      400,
+      "Không đọc được văn bản. Với bản quét, hãy gửi ảnh từng trang.",
+    );
   if (text.length > 200000)
     throw new HttpError(400, "Văn bản vượt giới hạn 200.000 ký tự.");
   const mime =

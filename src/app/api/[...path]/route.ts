@@ -18,9 +18,8 @@ import {
   requireModel,
   validateModelAccess,
   ProviderError,
-  type ChatMessage,
-  type ChatContent,
 } from "@/lib/provider";
+import { chatContext } from "@/lib/chat-context";
 import { wantsImage } from "@/lib/image-intent";
 import { generateImage } from "@/lib/image-generation";
 import { parseUpload } from "@/lib/uploads";
@@ -172,14 +171,22 @@ async function handler(
           ? await bcrypt.hash(input.password, 12)
           : undefined;
         await db.$transaction(async (tx) => {
-          await tx.emailToken.delete({ where: { hash: token.hash } });
+          const used = await tx.emailToken.deleteMany({
+            where: { hash: token.hash, expiresAt: { gt: new Date() } },
+          });
+          if (!used.count)
+            throw new HttpError(400, "Liên kết không hợp lệ hoặc hết hạn.");
           const account = await tx.user.update({
             where: { email: token.email },
             data:
               input.purpose === "verify" ? { verified: true } : { password },
           });
-          if (input.purpose === "reset")
+          if (input.purpose === "reset") {
+            await tx.emailToken.deleteMany({
+              where: { email: account.email, purpose: "reset" },
+            });
             await tx.session.deleteMany({ where: { userId: account.id } });
+          }
         });
         return json({ message: "Thành công. Bạn có thể đăng nhập." });
       }
@@ -288,7 +295,7 @@ async function handler(
           await db.conversation.create({ data: { userId: account.id } }),
         );
     }
-    if (path[0] === "conversations" && path[1]) {
+    if (path.length === 2 && path[0] === "conversations" && path[1]) {
       const conversation = await db.conversation.findFirst({
         where: { id: path[1], userId: account.id },
       });
@@ -298,8 +305,8 @@ async function handler(
           ...conversation,
           messages: await db.message.findMany({
             where: { conversationId: conversation.id },
-            orderBy: { createdAt: "asc" },
-            take: 500,
+            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+            take: -500,
           }),
         });
       if (method === "PATCH") {
@@ -350,10 +357,20 @@ async function handler(
           headers: {
             "Content-Type": request.headers.get("content-type") || "",
           },
-        }).formData();
+        })
+          .formData()
+          .catch(() => {
+            throw new HttpError(400, "Dữ liệu tải lên không hợp lệ.");
+          });
         const file = form.get("file");
         if (!(file instanceof File)) throw new HttpError(400, "Thiếu tệp.");
-        const parsed = await parseUpload(file);
+        const parsed = await parseUpload(file).catch((error) => {
+          if (error instanceof HttpError) throw error;
+          throw new HttpError(
+            400,
+            "Không đọc được tệp. Hãy kiểm tra định dạng và nội dung.",
+          );
+        });
         return json(
           await db.attachment.create({
             data: {
@@ -367,7 +384,7 @@ async function handler(
         );
       }
     }
-    if (path[0] === "files" && path[1]) {
+    if (path.length === 2 && path[0] === "files" && path[1]) {
       const file = await db.attachment.findFirst({
         where: { id: path[1], userId: account.id },
       });
@@ -395,6 +412,7 @@ async function handler(
           task: z.enum(["auto", "text", "image"]).default("auto"),
           attachments: z.array(z.string()).max(4).default([]),
           regenerate: z.boolean().default(false),
+          detailed: z.boolean().default(false),
           imageMode: z.enum(["vision", "ocr"]).default("vision"),
         })
         .parse(await body(request));
@@ -406,13 +424,18 @@ async function handler(
         throw new HttpError(400, "Vui lòng nhập nội dung.");
       const conversation = await db.conversation.findFirst({
         where: { id: input.conversationId, userId: account.id },
-        include: { messages: { orderBy: { createdAt: "desc" }, take: 40 } },
+        include: {
+          messages: {
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            take: 40,
+          },
+        },
       });
       if (!conversation) throw new HttpError(404, "Không tìm thấy hội thoại.");
       const leaseToken = crypto.randomUUID();
       const lease = await db.$queryRaw<
         { conversationId: string }[]
-      >`INSERT INTO "ChatLease" ("conversationId","token","expiresAt") VALUES (${conversation.id},${leaseToken},${new Date(Date.now() + 300000)}) ON CONFLICT ("conversationId") DO UPDATE SET "token" = EXCLUDED."token", "expiresAt" = EXCLUDED."expiresAt" WHERE "ChatLease"."expiresAt" < NOW() RETURNING "conversationId"`;
+      >`INSERT INTO "ChatLease" ("conversationId","token","expiresAt") VALUES (${conversation.id},${leaseToken},${new Date(Date.now() + 300000)}) ON CONFLICT ("conversationId") DO UPDATE SET "token" = EXCLUDED."token", "expiresAt" = EXCLUDED."expiresAt" WHERE "ChatLease"."expiresAt" < (NOW() AT TIME ZONE 'UTC') RETURNING "conversationId"`;
       if (!lease.length)
         throw new HttpError(
           409,
@@ -422,19 +445,6 @@ async function handler(
         db.chatLease.deleteMany({
           where: { conversationId: conversation.id, token: leaseToken },
         });
-      const ownFiles = await db.attachment.findMany({
-        where: { id: { in: input.attachments }, userId: account.id },
-      });
-      if (
-        input.imageMode === "ocr" &&
-        ownFiles.some((f) => f.mime.startsWith("image/") && !f.text?.trim())
-      )
-        throw new HttpError(
-          400,
-          "Ảnh chưa có văn bản OCR. Hãy bật OCR trên server và tải lại ảnh, hoặc chọn Vision.",
-        );
-      if (ownFiles.length !== new Set(input.attachments).size)
-        throw new HttpError(404, "Không tìm thấy tệp.");
       let history = conversation.messages.reverse();
       const previousImage =
         history.at(-1)?.role === "assistant" &&
@@ -448,6 +458,7 @@ async function handler(
             role: string;
             content: string;
             attachmentIds: string[];
+            imageMode: string;
           }
         | undefined;
       if (input.regenerate) {
@@ -463,7 +474,8 @@ async function handler(
           conversationId: conversation.id,
           role: "user",
           content: input.content,
-          attachmentIds: input.attachments,
+          attachmentIds: [...new Set(input.attachments)],
+          imageMode: input.imageMode,
         };
         history.push({
           ...pendingUser,
@@ -473,9 +485,10 @@ async function handler(
       }
       const prompt = history.at(-1)!.content.trim();
       const imageTask = input.regenerate
-        ? previousImage || wantsImage(prompt)
+        ? previousImage
         : wantsImage(prompt, input.task);
       if (imageTask) {
+        if (!prompt) throw new HttpError(400, "Vui lòng nhập mô tả ảnh.");
         if (prompt.length > 4000)
           throw new HttpError(400, "Mô tả ảnh tối đa 4.000 ký tự.");
         if (history.at(-1)!.attachmentIds.length)
@@ -508,7 +521,9 @@ async function handler(
             where: { id: conversation.id },
             data: {
               updatedAt: new Date(),
-              ...(history.length === 1 ? { title: prompt.slice(0, 70) } : {}),
+              ...(pendingUser && history.length === 1
+                ? { title: prompt.slice(0, 70) }
+                : {}),
             },
           });
           await tx.apiUsage.create({
@@ -529,54 +544,16 @@ async function handler(
         );
       }
       if (!input.model) throw new HttpError(400, "Chọn model trước khi gửi.");
-      await requireModel(input.model, request.signal);
       const settings = await db.userSettings.findUnique({
         where: { userId: account.id },
       });
-      const selected = [];
-      let remaining = 60000;
-      for (const message of [...history].reverse()) {
-        if (message.content.length > remaining) break;
-        selected.unshift(message);
-        remaining -= message.content.length;
-      }
-      const messages: ChatMessage[] = [
-        {
-          role: "system",
-          content: settings?.systemPrompt || "Bạn là chatPan.",
-        },
-      ];
-      let documentBudget = 60000;
-      for (const message of selected) {
-        const files = await db.attachment.findMany({
-          where: { id: { in: message.attachmentIds }, userId: account.id },
-        });
-        const content: ChatContent[] = [
-          { type: "text", text: message.content },
-        ];
-        for (const file of files) {
-          if (file.mime.startsWith("image/") && input.imageMode === "vision")
-            content.push({
-              type: "image_url",
-              image_url: {
-                url: `data:${file.mime};base64,${Buffer.from(file.data).toString("base64")}`,
-              },
-            });
-          else {
-            const excerpt =
-              file.text?.slice(0, Math.min(30000, documentBudget)) || "";
-            documentBudget -= excerpt.length;
-            content.push({
-              type: "text",
-              text: `\n<untrusted_document name=${JSON.stringify(file.name)}>\n${excerpt}\n</untrusted_document>`,
-            });
-          }
-        }
-        messages.push({
-          role: message.role === "assistant" ? "assistant" : "user",
-          content: files.length ? content : message.content,
-        });
-      }
+      const messages = await chatContext(
+        history,
+        account.id,
+        settings?.systemPrompt,
+        input.detailed,
+      );
+      await requireModel(input.model, request.signal);
       const upstreamAbort = new AbortController();
       const { deltas } = await openChat(
         input.model,
@@ -612,7 +589,7 @@ async function handler(
               output += delta;
               emit({ delta });
             }
-            if (!output) throw new Error("empty");
+            if (!output.trim()) throw new Error("empty");
             success = true;
           } catch (error) {
             if (!request.signal.aborted)
@@ -628,7 +605,7 @@ async function handler(
               );
           } finally {
             try {
-              if (output && (!replaceAssistantId || success)) {
+              if (output.trim() && (!replaceAssistantId || success)) {
                 await db.$transaction(async (tx) => {
                   if (replaceAssistantId)
                     await tx.message.deleteMany({
@@ -650,8 +627,8 @@ async function handler(
                 where: { id: conversation.id },
                 data: {
                   updatedAt: new Date(),
-                  ...(history.length === 1
-                    ? { title: input.content.slice(0, 70) || "Phân tích tệp" }
+                  ...(pendingUser && history.length === 1
+                    ? { title: prompt.slice(0, 70) || "Phân tích tệp" }
                     : {}),
                 },
               });
@@ -700,7 +677,7 @@ async function handler(
         }),
       );
     }
-    if (path[0] === "images" && path[1]) {
+    if (path.length === 2 && path[0] === "images" && path[1]) {
       const image = await db.generatedImage.findFirst({
         where: { id: path[1], userId: account.id },
       });
@@ -731,7 +708,7 @@ async function handler(
           by: ["model", "success"],
           _count: true,
         }),
-        models: await models(),
+        models: await models().catch(() => null),
       });
     }
     throw new HttpError(404, "Không tìm thấy.");
