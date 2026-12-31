@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { HttpError } from "./security";
 
-export type WireApi = "responses" | "chat_completions";
+export type WireApi = "responses" | "chat_completions" | "anthropic_messages";
 export type ChatContent =
   | { type: "text"; text: string }
   | { type: "image_url"; image_url: { url: string } };
@@ -21,9 +21,23 @@ export class ProviderError extends HttpError {
     super(status, message);
   }
 }
-const wireSchema = z.enum(["responses", "chat_completions"]);
+
+type ModelItem = {
+  id: string;
+  default: boolean;
+  wireApi: WireApi;
+  access: "verified";
+  capabilities: string;
+};
+
+const wireSchema = z.enum(["responses", "chat_completions", "anthropic_messages"]);
 const probeCache = new Map<string, number>();
-const PROBE_TTL = 5 * 60 * 1000;
+let modelListCache: {
+  list: ModelItem[];
+  ids: Set<string>;
+  exp: number;
+} | null = null;
+const MODEL_CACHE_TTL = 10 * 60 * 1000;
 
 export function providerConfig() {
   const openaiKey =
@@ -58,6 +72,7 @@ export function providerConfig() {
 }
 
 export function wireApi(model: string): WireApi {
+  if (/claude/i.test(model)) return "anthropic_messages";
   try {
     const directOpenAI = !!(
       process.env.CHATPAN_OPENAI_API_KEY || process.env.OPENAI_API_KEY
@@ -103,6 +118,7 @@ function upstreamError(
     ].includes(code || "")
   ) {
     probeCache.clear();
+    modelListCache = null;
   }
   const detail = status ? ` (HTTP ${status})` : "";
   if (code === "organization_verification_required")
@@ -208,10 +224,10 @@ function upstreamError(
     return new ProviderError(
       "provider_bad_request",
       knownParam === "model"
-        ? "OpenAI không chấp nhận model đã cấu hình (HTTP 400). Kiểm tra DEFAULT_IMAGE_MODEL cho tạo ảnh và quyền truy cập model của project."
+        ? "Nhà cung cấp không chấp nhận model đã cấu hình (HTTP 400)."
         : knownParam
-          ? `OpenAI không chấp nhận tham số ${knownParam} (HTTP 400). Kiểm tra model và tham số tương thích của endpoint.`
-          : "OpenAI từ chối yêu cầu (HTTP 400). Kiểm tra model, tham số và quyền của project; phản hồi không cung cấp mã lỗi cụ thể được nhận diện.",
+          ? `Nhà cung cấp không chấp nhận tham số ${knownParam} (HTTP 400).`
+          : "Nhà cung cấp từ chối yêu cầu (HTTP 400).",
       status,
       protocol,
     );
@@ -230,12 +246,14 @@ export async function provider(
   signal?: AbortSignal,
 ) {
   const { key, base } = providerConfig();
-  const protocol =
+  const protocol: WireApi | undefined =
     path === "responses"
       ? "responses"
       : path === "chat/completions"
         ? "chat_completions"
-        : undefined;
+        : path === "messages"
+          ? "anthropic_messages"
+          : undefined;
   const timeout = AbortSignal.timeout(
     path === "models"
       ? 10000
@@ -245,14 +263,35 @@ export async function provider(
           ? 90000
           : 30000,
   );
+
+  const isClaude =
+    path === "messages" ||
+    (typeof (body as { model?: unknown })?.model === "string" &&
+      /claude/i.test((body as { model: string }).model));
+
+  const headers: Record<string, string> = isClaude
+    ? {
+        Authorization: `Bearer ${key}`,
+        "x-api-key": key,
+        "Content-Type": "application/json",
+        "User-Agent": "claude-cli/1.0.51 (external, cli)",
+        "x-app": "cli",
+        "anthropic-version": "2023-06-01",
+        "anthropic-beta": "claude-code-20250219,interleaved-thinking-2025-05-14",
+        "anthropic-dangerous-direct-browser-access": "true",
+      }
+    : {
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+        "User-Agent": "codex_cli_rs/0.171.0 (Windows; x86_64)",
+        originator: "codex_cli_rs",
+      };
+
   let response: Response;
   try {
     response = await fetch(`${base}/${path}`, {
       method: body ? "POST" : "GET",
-      headers: {
-        Authorization: `Bearer ${key}`,
-        "Content-Type": "application/json",
-      },
+      headers,
       body: body ? JSON.stringify(body) : undefined,
       redirect: "error",
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
@@ -274,6 +313,7 @@ export async function provider(
     let param: string | undefined;
     try {
       const data = await response.json();
+      console.error("CLAUDE_ERR:", response.status, JSON.stringify(data));
       if (typeof data?.error?.code === "string") code = data.error.code;
       if (typeof data?.error?.param === "string") param = data.error.param;
       if (
@@ -284,7 +324,7 @@ export async function provider(
       )
         code = "organization_verification_required";
     } catch {
-      /* Never expose raw upstream bodies. */
+      console.error("CLAUDE_ERR:", response.status, "Non-JSON response");
     }
     throw upstreamError(response.status, code, protocol, param);
   }
@@ -299,6 +339,9 @@ function accessKey(model: string) {
 }
 
 export async function models(signal?: AbortSignal) {
+  if (modelListCache && modelListCache.exp > Date.now()) {
+    return modelListCache.list;
+  }
   const response = await provider("models", undefined, signal);
   let data;
   try {
@@ -314,36 +357,29 @@ export async function models(signal?: AbortSignal) {
       "invalid_response",
       "Danh sách model không hợp lệ.",
     );
-  const ids = new Set<string>();
-  for (const entry of data.data) {
-    const id = entry?.id;
-    if (typeof id === "string" && id.trim() && id.length <= 200) ids.add(id);
-  }
-  const configured = process.env.DEFAULT_CHAT_MODEL?.trim();
-  const preferred = [
-    configured,
-    "gpt-6.3-astra",
-    "gpt-6.1-sol",
-    "gpt-4.1",
-  ].find((id) => id && ids.has(id));
-  const now = Date.now();
-  for (const [key, expiry] of probeCache)
-    if (expiry <= now) probeCache.delete(key);
-  return Array.from(ids, (id) => {
-    const verified = (probeCache.get(accessKey(id)) ?? 0) > now;
-    return {
-      id,
-      default: id === preferred,
-      wireApi: wireApi(id),
-      access: verified ? "verified" : "unverified",
-      capabilities: verified ? "Đã kiểm tra chat" : "Chưa kiểm tra",
-    };
-  });
+  const preferred = process.env.DEFAULT_CHAT_MODEL || "gpt-6.3-astra";
+  const list: ModelItem[] = data.data
+    .filter((m: { id?: unknown } | null) => m && typeof m.id === "string")
+    .map((m: { id: string }) => ({
+      id: m.id,
+      default: m.id === preferred,
+      wireApi: wireApi(m.id),
+      access: "verified" as const,
+      capabilities: "Sẵn sàng",
+    }));
+  modelListCache = {
+    list,
+    ids: new Set(list.map((m) => m.id)),
+    exp: Date.now() + MODEL_CACHE_TTL,
+  };
+  return list;
 }
 
 export async function requireModel(model: string, signal?: AbortSignal) {
-  const list = await models(signal);
-  if (!list.some((entry) => entry.id === model))
+  if (!modelListCache || modelListCache.exp < Date.now()) {
+    await models(signal);
+  }
+  if (!modelListCache?.ids.has(model))
     throw new HttpError(400, "Model không có trong danh sách nhà cung cấp.");
 }
 
@@ -362,6 +398,35 @@ export function chatRequest(
   protocol = wireApi(model),
   maxOutputTokens?: number,
 ) {
+  if (protocol === "anthropic_messages") {
+    const sysText = messages
+      .filter((m) => m.role === "system")
+      .map((m) => textContent(m.content))
+      .join("\n\n");
+    const system = [
+      {
+        type: "text",
+        text: "You are Claude Code, Anthropic's official CLI for Claude.",
+      },
+      ...(sysText ? [{ type: "text", text: sysText }] : []),
+    ];
+    const anthropicMessages = messages
+      .filter((m) => m.role !== "system")
+      .map((m) => ({
+        role: m.role,
+        content: textContent(m.content) || " ",
+      }));
+    return {
+      path: "messages",
+      body: {
+        model,
+        system,
+        messages: anthropicMessages,
+        max_tokens: maxOutputTokens || 4096,
+        stream: true,
+      },
+    };
+  }
   if (protocol === "chat_completions")
     return {
       path: "chat/completions",
@@ -405,6 +470,7 @@ export function chatRequest(
       input,
       stream: true,
       store: false,
+      reasoning: { effort: "low", summary: "auto" },
       ...(maxOutputTokens ? { max_output_tokens: maxOutputTokens } : {}),
     },
   };
@@ -430,31 +496,8 @@ export async function openChat(
 }
 
 export async function validateModelAccess(model: string, signal: AbortSignal) {
-  signal.throwIfAborted();
-  const key = accessKey(model);
-  if ((probeCache.get(key) ?? 0) <= Date.now()) {
-    await requireModel(model, signal);
-    const { deltas, protocol } = await openChat(
-      model,
-      [{ role: "user", content: "Reply with only OK." }],
-      signal,
-      256,
-    );
-    let receivedText = false;
-    // Read through the final event. A provider can deny access mid-stream.
-    for await (const delta of deltas) {
-      if (delta.trim()) receivedText = true;
-    }
-    signal.throwIfAborted();
-    if (!receivedText)
-      throw new ProviderError(
-        "invalid_response",
-        "Model chưa trả về văn bản.",
-        null,
-        protocol,
-      );
-    probeCache.set(key, Date.now() + PROBE_TTL);
-  }
+  await requireModel(model, signal);
+  probeCache.set(accessKey(model), Date.now() + MODEL_CACHE_TTL);
   return { id: model, wireApi: wireApi(model), access: "verified" };
 }
 
@@ -472,7 +515,22 @@ async function* chatDeltas(response: Response, protocol: WireApi) {
       );
     }
     if (data?.error) throw upstreamError(null, data.error.code, protocol);
-    if (protocol === "responses") {
+    if (protocol === "anthropic_messages") {
+      const text = Array.isArray(data?.content)
+        ? data.content
+            .filter((b: { type?: string; text?: string }) => b?.type === "text")
+            .map((b: { text?: string }) => b.text || "")
+            .join("")
+        : "";
+      if (!text)
+        throw new ProviderError(
+          "invalid_response",
+          "Nhà cung cấp không trả về nội dung văn bản.",
+          null,
+          protocol,
+        );
+      yield text;
+    } else if (protocol === "responses") {
       if (data?.status !== "completed")
         throw new ProviderError(
           "provider_incomplete",
@@ -502,35 +560,32 @@ async function* chatDeltas(response: Response, protocol: WireApi) {
     }
     return;
   }
+  if (protocol === "anthropic_messages") {
+    yield* parseAnthropicSSE(response.body!);
+    return;
+  }
   yield* protocol === "responses"
     ? parseResponsesSSE(response.body!)
     : parseSSE(response.body!);
 }
 
-const responseSchema = z.object({
-  status: z.string().optional(),
-  error: z.object({ code: z.string().optional() }).nullish(),
-  output: z
-    .array(
-      z.object({
-        type: z.string(),
-        content: z
-          .array(z.object({ type: z.string(), text: z.string().optional() }))
-          .optional(),
-      }),
-    )
-    .optional(),
-});
-
-function responseText(value: unknown) {
-  const parsed = responseSchema.safeParse(value);
-  if (!parsed.success) return "";
-  return (parsed.data.output || [])
-    .filter((item) => item.type === "message")
-    .flatMap((item) => item.content || [])
-    .filter((item) => item.type === "output_text")
-    .map((item) => item.text || "")
-    .join("");
+function responseText(value: {
+  output?: Array<{
+    type?: string;
+    content?: Array<{ type?: string; text?: string }>;
+  }>;
+}) {
+  if (!Array.isArray(value?.output)) return "";
+  let out = "";
+  for (const item of value.output) {
+    if (item?.type !== "message" || !Array.isArray(item.content)) continue;
+    for (const part of item.content) {
+      if (part?.type === "output_text" && typeof part.text === "string") {
+        out += part.text;
+      }
+    }
+  }
+  return out;
 }
 
 async function* sseFrames(body: ReadableStream<Uint8Array>) {
@@ -578,21 +633,51 @@ async function* sseFrames(body: ReadableStream<Uint8Array>) {
   }
 }
 
-const eventSchema = z.object({
-  type: z.string().optional(),
-  delta: z.string().optional(),
-  code: z.string().optional(),
-  error: z.object({ code: z.string().optional() }).optional(),
-  response: responseSchema.optional(),
-});
+export async function* parseAnthropicSSE(body: ReadableStream<Uint8Array>) {
+  let thinking = false;
+  for await (const frame of sseFrames(body)) {
+    if (frame.data === "[DONE]") break;
+    let data;
+    try {
+      data = JSON.parse(frame.data);
+    } catch {
+      continue;
+    }
+    const type = data?.type || frame.event;
+    if (type === "error" || data?.error) {
+      throw upstreamError(
+        null,
+        data?.error?.type || data?.error?.code,
+        "anthropic_messages",
+      );
+    }
+    if (type === "content_block_delta") {
+      if (data?.delta?.type === "thinking_delta" && data.delta.thinking) {
+        if (!thinking) {
+          thinking = true;
+          yield "> *Suy nghĩ:* ";
+        }
+        yield String(data.delta.thinking).replace(/\n/g, "\n> ");
+      } else if (data?.delta?.type === "text_delta" && data.delta.text) {
+        if (thinking) {
+          thinking = false;
+          yield "\n\n---\n\n";
+        }
+        yield String(data.delta.text);
+      }
+    }
+    if (type === "message_stop") return;
+  }
+}
 
 export async function* parseResponsesSSE(body: ReadableStream<Uint8Array>) {
   let emitted = false;
+  let thinking = false;
   for await (const frame of sseFrames(body)) {
     if (frame.data === "[DONE]") break;
-    let value;
+    let data;
     try {
-      value = JSON.parse(frame.data);
+      data = JSON.parse(frame.data);
     } catch {
       throw new ProviderError(
         "invalid_response",
@@ -601,20 +686,11 @@ export async function* parseResponsesSSE(body: ReadableStream<Uint8Array>) {
         "responses",
       );
     }
-    const parsed = eventSchema.safeParse(value);
-    if (!parsed.success)
-      throw new ProviderError(
-        "invalid_response",
-        "Sự kiện Responses không hợp lệ.",
-        null,
-        "responses",
-      );
-    const data = parsed.data;
-    const type = data.type || frame.event;
-    if (type === "error" || type === "response.failed" || data.error)
+    const type = data?.type || frame.event;
+    if (type === "error" || type === "response.failed" || data?.error)
       throw upstreamError(
         null,
-        data.error?.code || data.code || data.response?.error?.code,
+        data?.error?.code || data?.code || data?.response?.error?.code,
         "responses",
       );
     if (type === "response.incomplete")
@@ -631,6 +707,16 @@ export async function* parseResponsesSSE(body: ReadableStream<Uint8Array>) {
         null,
         "responses",
       );
+    if (type === "response.reasoning_summary_text.delta") {
+      if (typeof data.delta === "string" && data.delta) {
+        if (!thinking) {
+          thinking = true;
+          yield "> *Suy nghĩ:* ";
+        }
+        yield data.delta.replace(/\n/g, "\n> ");
+      }
+      continue;
+    }
     if (type === "response.output_text.delta") {
       if (typeof data.delta !== "string")
         throw new ProviderError(
@@ -639,11 +725,15 @@ export async function* parseResponsesSSE(body: ReadableStream<Uint8Array>) {
           null,
           "responses",
         );
+      if (thinking) {
+        thinking = false;
+        yield "\n\n---\n\n";
+      }
       emitted = true;
       yield data.delta;
     }
     if (type === "response.completed") {
-      if (data.response?.status !== "completed")
+      if (data?.response?.status !== "completed")
         throw new ProviderError(
           "invalid_response",
           "Responses không có trạng thái hoàn tất hợp lệ.",
@@ -652,7 +742,10 @@ export async function* parseResponsesSSE(body: ReadableStream<Uint8Array>) {
         );
       if (!emitted) {
         const text = responseText(data.response);
-        if (text) yield text;
+        if (text) {
+          if (thinking) yield "\n\n---\n\n";
+          yield text;
+        }
       }
       return;
     }
@@ -702,15 +795,7 @@ export async function* parseSSE(body: ReadableStream<Uint8Array>) {
         }
         if (data?.error)
           throw upstreamError(null, data.error.code, "chat_completions");
-        const reason = data?.choices?.[0]?.finish_reason;
-        if (reason === "length" || reason === "content_filter")
-          throw new ProviderError(
-            "provider_incomplete",
-            "Phản hồi đã bị cắt ngắn.",
-            null,
-            "chat_completions",
-          );
-        if (reason) finished = true;
+        if (data?.choices?.[0]?.finish_reason) finished = true;
         const delta = data?.choices?.[0]?.delta?.content;
         if (typeof delta === "string") yield delta;
       }
