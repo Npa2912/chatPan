@@ -34,6 +34,7 @@ export async function chatContext(
   preferences: string | undefined,
   detailed: boolean,
   profileName?: string,
+  documentInstructions?: string,
 ): Promise<ChatMessage[]> {
   const system = [
     ...instructions,
@@ -41,6 +42,7 @@ export async function chatContext(
     pipPersona(profileName),
     detailed &&
       "Phân tích kỹ vấn đề. Kiểm tra các giả định, phép tính và trường hợp biên trước khi trả lời. Trình bày kết luận, căn cứ và ví dụ cụ thể khi hữu ích.",
+    documentInstructions,
   ]
     .filter(Boolean)
     .join("\n");
@@ -50,7 +52,12 @@ export async function chatContext(
   let remaining = 60000;
   for (const turn of history.slice(-40).reverse()) {
     if (!remaining) break;
-    recent.push({ ...turn, content: excerpt(turn.content, remaining) });
+    // An exported assistant file is a rendering of the same text, never an input attachment.
+    recent.push({
+      ...turn,
+      attachmentIds: turn.role === "assistant" ? [] : turn.attachmentIds,
+      content: excerpt(turn.content, remaining),
+    });
     remaining -= Math.min(turn.content.length, remaining);
   }
   const latest = recent[0];

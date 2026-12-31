@@ -61,6 +61,12 @@ import { StarField, useStarEffects } from "./star-field";
 import { pipName, pipPreferences } from "@/lib/pip-persona";
 import { guestTurns } from "@/lib/guest-chat";
 import { MessageContent } from "./message-content";
+import { DocumentCards, ExportButton } from "./documents";
+import {
+  answerBody,
+  requestedFormats,
+  type DocumentLink,
+} from "@/lib/documents/formats";
 import { wantsImage, type ChatTask } from "@/lib/image-intent";
 import { Dialog } from "./ui/dialog";
 import { useProviderModels } from "./use-provider-models";
@@ -92,6 +98,8 @@ type Message = {
   role: string;
   content: string;
   attachmentIds: string[];
+  documents?: DocumentLink[];
+  preparing?: boolean;
   createdAt: string;
 };
 type Folder = { id: string; name: string };
@@ -375,7 +383,13 @@ export default function ChatPan() {
       setError("Hãy bỏ tệp đính kèm để tạo ảnh hoặc tắt chế độ Tạo ảnh.");
       return;
     }
-    if (account && !regenerate && !model && !wantsImage(text, task)) {
+    if (
+      account &&
+      !regenerate &&
+      !model &&
+      !wantsImage(text, task) &&
+      !requestedFormats(text).length
+    ) {
       setError(providerError || "Chọn model trước khi gửi.");
       return;
     }
@@ -479,6 +493,19 @@ export default function ChatPan() {
           const data = JSON.parse(line);
           if (data.error) streamError = data.error;
           if (data.done) completed = data.success === true;
+          if (data.preparing || data.documents || data.done) {
+            setMessages((current) =>
+              current.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      preparing: !!data.preparing,
+                      documents: data.documents ?? m.documents,
+                    }
+                  : m,
+              ),
+            );
+          }
           if (data.delta)
             setMessages((current) =>
               current.map((m) =>
@@ -1301,28 +1328,41 @@ export default function ChatPan() {
                               </time>
                               {m.role === "assistant" && <span>AI</span>}
                             </div>
-                            <MessageContent
-                              text={
-                                m.content ||
-                                (m.role === "assistant"
-                                  ? generatingImage
-                                    ? "Đang tạo ảnh…"
-                                    : "Đang suy nghĩ…"
-                                  : "")
-                              }
-                            />
-                            {m.attachmentIds.map((id) => (
-                              <a
-                                className="message-attachment"
-                                key={id}
-                                href={"/api/files/" + id}
-                                target="_blank"
-                                rel="noreferrer"
-                              >
-                                <Paperclip size={15} />
-                                Tệp đính kèm
-                              </a>
-                            ))}
+                            {m.documents?.length ? (
+                              <DocumentCards
+                                files={m.documents}
+                                content={m.content}
+                              />
+                            ) : m.preparing && busy ? (
+                              <span className="file-preparing">
+                                <LoaderCircle size={16} className="spin" />
+                                Đang tạo tệp…
+                              </span>
+                            ) : (
+                              <MessageContent
+                                text={
+                                  m.content ||
+                                  (m.role === "assistant"
+                                    ? generatingImage
+                                      ? "Đang tạo ảnh…"
+                                      : "Đang suy nghĩ…"
+                                    : "")
+                                }
+                              />
+                            )}
+                            {m.role === "user" &&
+                              m.attachmentIds.map((id) => (
+                                <a
+                                  className="message-attachment"
+                                  key={id}
+                                  href={"/api/files/" + id}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                >
+                                  <Paperclip size={15} />
+                                  Tệp đính kèm
+                                </a>
+                              ))}
                             <div className="message-actions">
                               <button
                                 aria-label="Sao chép tin nhắn"
@@ -1339,6 +1379,14 @@ export default function ChatPan() {
                               >
                                 <Copy size={14} />
                               </button>
+                              {m.role === "assistant" &&
+                                m.content.trim() &&
+                                !(busy && i === messages.length - 1) &&
+                                !m.content.startsWith("![Ảnh đã tạo](") && (
+                                  <ExportButton
+                                    content={answerBody(m.content)}
+                                  />
+                                )}
                               {m.role === "user" && (
                                 <button
                                   aria-label="Dùng lại tin nhắn"
@@ -1481,6 +1529,18 @@ export default function ChatPan() {
                         setAttachments((current) =>
                           current.filter((file) => file.id !== f.id),
                         );
+                        setMessages((current) =>
+                          current.map((m) =>
+                            m.documents?.some((doc) => doc.id === f.id)
+                              ? {
+                                  ...m,
+                                  documents: m.documents.filter(
+                                    (doc) => doc.id !== f.id,
+                                  ),
+                                }
+                              : m,
+                          ),
+                        );
                         setFiles(await api("files"));
                       } catch (e) {
                         setError((e as Error).message);
@@ -1494,7 +1554,9 @@ export default function ChatPan() {
             {!files.length && (
               <div className="empty-state">
                 <FolderOpen size={36} />
-                <p>Tệp bạn đính kèm trong chat sẽ xuất hiện ở đây.</p>
+                <p>
+                  Tệp bạn đính kèm và tệp Píp tạo trong chat sẽ xuất hiện ở đây.
+                </p>
                 <button className="primary" onClick={newChat}>
                   Mở cuộc trò chuyện
                 </button>
@@ -1636,6 +1698,12 @@ export default function ChatPan() {
             </li>
             <li>
               Nhấn Ctrl + K hoặc ⌘ + K để tìm trong tiêu đề và nội dung đã lưu.
+            </li>
+            <li>
+              Nhắn “Gửi file Word cho t” để nhận tệp từ câu trả lời trước hoặc
+              bấm Xuất tệp để chọn Word, PDF, Excel, PowerPoint, CSV, TXT hay
+              Markdown. Ở chế độ khách, hãy tải tệp trước khi rời cuộc trò
+              chuyện.
             </li>
             <li>
               Đính kèm tối đa 4 tệp, mỗi tệp 8 MB. Chọn OCR nếu chỉ muốn gửi

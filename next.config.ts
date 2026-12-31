@@ -1,7 +1,14 @@
 import type { NextConfig } from "next";
 const config: NextConfig = {
   devIndicators: false,
-  serverExternalPackages: ["@prisma/client", "exceljs", "pdf-parse"],
+  serverExternalPackages: [
+    "@prisma/client",
+    "exceljs",
+    "pdf-parse",
+    "docx",
+    "pptxgenjs",
+    "pdfmake",
+  ],
   async headers() {
     return [
       {

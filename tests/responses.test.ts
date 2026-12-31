@@ -3,6 +3,7 @@ import {
   chatRequest,
   openChat,
   parseResponsesSSE,
+  parseAnthropicSSE,
   wireApi,
   models,
   validateModelAccess,
@@ -93,6 +94,7 @@ describe("Responses API — explicitly mocked provider", () => {
         ],
         stream: true,
         store: false,
+        reasoning: { effort: "low", summary: "auto" },
       },
     });
   });
@@ -410,4 +412,39 @@ describe("Responses API — explicitly mocked provider", () => {
     });
     expect((await models())[0].access).toBe("unverified");
   });
+});
+
+it("keeps optional provider summaries out of a document and rejects incomplete Claude streams", async () => {
+  const summary =
+    'data: {"type":"response.reasoning_summary_text.delta","delta":"Summary"}\n\n';
+  const output =
+    'data: {"type":"response.output_text.delta","delta":"Report"}\n\n';
+  expect(
+    await collect(parseResponsesSSE(stream([summary, output, complete]), true)),
+  ).toContain("Summary");
+  expect(
+    await collect(parseResponsesSSE(stream([summary, output, complete]))),
+  ).toBe("Report");
+  const meta =
+    'data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"metadata"}}\n\n';
+  const text =
+    'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Report"}}\n\n';
+  const done = 'data: {"type":"message_stop"}\n\n';
+  expect(await collect(parseAnthropicSSE(stream([meta, text, done])))).toBe(
+    "Report",
+  );
+  await expect(
+    collect(parseAnthropicSSE(stream([text]))),
+  ).rejects.toMatchObject({ code: "provider_incomplete" });
+  await expect(
+    collect(
+      parseAnthropicSSE(
+        stream([
+          text,
+          'data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}\n\n',
+          done,
+        ]),
+      ),
+    ),
+  ).rejects.toMatchObject({ code: "provider_incomplete" });
 });

@@ -21,6 +21,13 @@ import {
 } from "@/lib/provider";
 import { GUEST_MAX_CHARS, GUEST_MAX_TURNS } from "@/lib/guest-chat";
 import { chatContext } from "@/lib/chat-context";
+import { formats, type DocumentLink } from "@/lib/documents/formats";
+import {
+  documentPlan,
+  canPackage,
+  type DocumentPlan,
+} from "@/lib/documents/plan";
+import { renderDocuments, type GeneratedFile } from "@/lib/documents/render";
 import { wantsImage } from "@/lib/image-intent";
 import { generateImage } from "@/lib/image-generation";
 import { parseUpload } from "@/lib/uploads";
@@ -109,6 +116,10 @@ const guestRequest = z.strictObject({
 async function guestChat(request: NextRequest) {
   const { turns, detailed } = guestRequest.parse(await body(request));
   await rateLimit("guest:chat:global", 60, 60);
+  const plan = documentPlan(turns);
+  const upstreamAbort = new AbortController();
+  if (plan.localReply)
+    return chatStream(request, upstreamAbort, [plan.localReply], plan);
   const available = await models(request.signal);
   const selected = available.find((m) => m.default) ?? available[0];
   if (!selected) throw new HttpError(503, "Chưa có model khả dụng.");
@@ -117,22 +128,30 @@ async function guestChat(request: NextRequest) {
     null,
     undefined,
     detailed,
+    undefined,
+    plan.instructions,
   );
-  const upstreamAbort = new AbortController();
   const { deltas } = await openChat(
     selected.id,
     messages,
     AbortSignal.any([request.signal, upstreamAbort.signal]),
+    undefined,
+    !plan.formats.length,
   );
-  return chatStream(request, upstreamAbort, deltas);
+  return chatStream(request, upstreamAbort, deltas, plan);
 }
 
 function chatStream(
   request: NextRequest,
   upstreamAbort: AbortController,
-  deltas: AsyncIterable<string>,
+  deltas: AsyncIterable<string> | string[],
+  plan: DocumentPlan,
   hooks?: {
-    save: (output: string, success: boolean) => Promise<void>;
+    save: (
+      output: string,
+      success: boolean,
+      files: GeneratedFile[],
+    ) => Promise<DocumentLink[]>;
     release: () => Promise<unknown>;
   },
 ) {
@@ -146,6 +165,7 @@ function chatStream(
     async start(controller) {
       let output = "";
       let success = false;
+      let files: GeneratedFile[] = [];
       const emit = (data: unknown) => {
         if (!cancelled && !request.signal.aborted)
           controller.enqueue(encoder.encode(JSON.stringify(data) + "\n"));
@@ -158,7 +178,24 @@ function chatStream(
           emit({ delta });
         }
         if (!output.trim()) throw new Error("empty");
-        success = true;
+        if (plan.formats.length && !cancelled && !request.signal.aborted) {
+          if (!canPackage(output))
+            throw new HttpError(
+              400,
+              "Chưa nhận được nội dung tài liệu. Hãy mô tả rõ nội dung cần soạn hoặc chọn Xuất tệp ở câu trả lời trước.",
+            );
+          emit({ preparing: plan.formats });
+          try {
+            files = await renderDocuments(output, plan.formats);
+          } catch (error) {
+            if (error instanceof HttpError) throw error;
+            throw new HttpError(
+              500,
+              "Không tạo được tệp. Hãy thử lại bằng nút Xuất tệp dưới câu trả lời.",
+            );
+          }
+        }
+        success = !cancelled && !request.signal.aborted;
       } catch (error) {
         if (!request.signal.aborted)
           emit(
@@ -169,12 +206,30 @@ function chatStream(
                   providerStatus: error.upstreamStatus,
                   protocol: error.protocol,
                 }
-              : { error: "Phản hồi bị gián đoạn. Bạn có thể thử tạo lại." },
+              : {
+                  error:
+                    error instanceof HttpError
+                      ? error.message
+                      : "Phản hồi bị gián đoạn. Bạn có thể thử tạo lại.",
+                },
           );
       } finally {
         try {
-          await hooks?.save(output, success);
-          if (!request.signal.aborted) emit({ done: true, success });
+          const completed = success ? files : [];
+          const links = hooks
+            ? await hooks.save(output, success, completed)
+            : completed.map(({ data, ...info }) => ({
+                ...info,
+                base64: Buffer.from(data).toString("base64"),
+              }));
+          if (links.length) emit({ documents: links });
+          emit({ done: true, success });
+        } catch {
+          emit({
+            error: "Không lưu được phản hồi. Hãy thử lại.",
+            done: true,
+            success: false,
+          });
         } finally {
           await hooks?.release();
           if (!cancelled) controller.close();
@@ -308,6 +363,30 @@ async function handler(
       }
       throw new HttpError(404, "Không tìm thấy.");
     }
+    // Direct downloads do not read account data, call AI or persist the submitted text.
+    if (route === "exports" && method === "POST") {
+      const input = z
+        .strictObject({
+          content: z.string().trim().min(1).max(200000),
+          format: z.enum(formats),
+          name: z.string().max(100).optional(),
+        })
+        .parse(await body(request));
+      await rateLimit("exports:global", 60, 60);
+      const [file] = await renderDocuments(
+        input.content,
+        [input.format],
+        input.name,
+      );
+      return new Response(file.data, {
+        headers: {
+          "Content-Type": file.mime,
+          "Content-Disposition":
+            "attachment; filename*=UTF-8''" + encodeURIComponent(file.name),
+          "Cache-Control": "private, no-store",
+        },
+      });
+    }
     if (route === "guest/chat" && method === "POST")
       return await guestChat(request);
     const account = await user();
@@ -418,15 +497,35 @@ async function handler(
         where: { id: path[1], userId: account.id },
       });
       if (!conversation) throw new HttpError(404, "Không tìm thấy hội thoại.");
-      if (method === "GET")
+      if (method === "GET") {
+        const messages = await db.message.findMany({
+          where: { conversationId: conversation.id },
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+          take: -500,
+        });
+        const ids = messages.flatMap((m) =>
+          m.role === "assistant" ? m.attachmentIds : [],
+        );
+        if (!ids.length) return json({ ...conversation, messages });
+        const attachments = await db.attachment.findMany({
+          where: { userId: account.id, id: { in: ids } },
+          select: { id: true, name: true, mime: true },
+        });
+        const byId = new Map(attachments.map((f) => [f.id, f]));
         return json({
           ...conversation,
-          messages: await db.message.findMany({
-            where: { conversationId: conversation.id },
-            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-            take: -500,
-          }),
+          messages: messages.map((m) =>
+            m.role !== "assistant"
+              ? m
+              : {
+                  ...m,
+                  documents: m.attachmentIds
+                    .map((id) => byId.get(id))
+                    .filter(Boolean),
+                },
+          ),
         });
+      }
       if (method === "PATCH") {
         const input = z
           .object({
@@ -661,7 +760,9 @@ async function handler(
           },
         );
       }
-      if (!input.model) throw new HttpError(400, "Chọn model trước khi gửi.");
+      const plan = documentPlan(history);
+      if (!input.model && !plan.localReply)
+        throw new HttpError(400, "Chọn model trước khi gửi.");
       const settings = await db.userSettings.findUnique({
         where: { userId: account.id },
       });
@@ -671,14 +772,21 @@ async function handler(
         settings?.systemPrompt,
         input.detailed,
         account.name,
+        plan.instructions,
       );
-      await requireModel(input.model, request.signal);
       const upstreamAbort = new AbortController();
-      const { deltas } = await openChat(
-        input.model,
-        messages,
-        AbortSignal.any([request.signal, upstreamAbort.signal]),
-      );
+      let deltas: AsyncIterable<string> | string[];
+      if (plan.localReply) deltas = [plan.localReply];
+      else {
+        await requireModel(input.model, request.signal);
+        ({ deltas } = await openChat(
+          input.model,
+          messages,
+          AbortSignal.any([request.signal, upstreamAbort.signal]),
+          undefined,
+          !plan.formats.length,
+        ));
+      }
       if (pendingUser) {
         try {
           await db.message.create({ data: pendingUser });
@@ -687,8 +795,9 @@ async function handler(
           throw error;
         }
       }
-      return chatStream(request, upstreamAbort, deltas, {
-        async save(output, success) {
+      return chatStream(request, upstreamAbort, deltas, plan, {
+        async save(output, success, files) {
+          const saved: { id: string; name: string; mime: string }[] = [];
           if (output.trim() && (!replaceAssistantId || success)) {
             await db.$transaction(async (tx) => {
               if (replaceAssistantId)
@@ -698,11 +807,20 @@ async function handler(
                     conversationId: conversation.id,
                   },
                 });
+              for (const file of files) {
+                saved.push(
+                  await tx.attachment.create({
+                    data: { ...file, userId: account.id, text: output },
+                    select: { id: true, name: true, mime: true },
+                  }),
+                );
+              }
               await tx.message.create({
                 data: {
                   conversationId: conversation.id,
                   role: "assistant",
                   content: output,
+                  attachmentIds: saved.map((file) => file.id),
                 },
               });
             });
@@ -716,9 +834,11 @@ async function handler(
                 : {}),
             },
           });
-          await db.apiUsage.create({
-            data: { userId: account.id, model: input.model, success },
-          });
+          if (!plan.localReply)
+            await db.apiUsage.create({
+              data: { userId: account.id, model: input.model, success },
+            });
+          return saved;
         },
         release: releaseLease,
       });

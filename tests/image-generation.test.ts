@@ -38,6 +38,9 @@ beforeEach(async () => {
     await db.conversation.create({ data: { userId: account.id } })
   ).id;
   vi.spyOn(security, "user").mockResolvedValue(account);
+  vi.stubEnv("IMAGE_MODEL", "");
+  vi.stubEnv("IMAGE_BASE_URL", "");
+  vi.stubEnv("IMAGE_API_KEY", "");
   vi.stubEnv("CHATPAN_OPENAI_API_KEY", "test-only");
   vi.stubEnv("OPENAI_BASE_URL", "https://api.openai.com/v1");
   vi.stubEnv("DEFAULT_IMAGE_MODEL", "gpt-image-2.6-sunburst");
@@ -210,4 +213,52 @@ it("rejects invalid image bytes and requests base64 from legacy image models", a
     JSON.parse((fetch.mock.calls[0][1] as RequestInit).body as string)
       .response_format,
   ).toBe("b64_json");
+});
+
+it("uses the separately configured image endpoint and model before legacy defaults", async () => {
+  vi.stubEnv("IMAGE_MODEL", "illustration-v1");
+  vi.stubEnv("IMAGE_BASE_URL", "https://images.example/v1");
+  vi.stubEnv("IMAGE_API_KEY", "fixture-img");
+  const request = mockImage();
+  const image = await generateImage("cat", new AbortController().signal);
+  expect(image.model).toBe("illustration-v1");
+  expect(request.mock.calls[0][0]).toBe(
+    "https://images.example/v1/images/generations",
+  );
+  expect(request.mock.calls[0][1].headers).toMatchObject({
+    Authorization: "Bearer fixture-img",
+  });
+});
+it("accepts same-origin image URLs and refuses to follow off-site URLs", async () => {
+  vi.stubEnv("IMAGE_MODEL", "illustration-v1");
+  vi.stubEnv("IMAGE_BASE_URL", "https://images.example/v1");
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json({ data: [{ url: "https://images.example/img" }] }),
+    )
+    .mockResolvedValueOnce(new Response(new Uint8Array(png)))
+    .mockResolvedValueOnce(
+      Response.json({ data: [{ url: "https://other.example/img" }] }),
+    );
+  vi.stubGlobal("fetch", request);
+  const signal = new AbortController().signal;
+  expect((await generateImage("cat", signal)).model).toBe("illustration-v1");
+  await expect(generateImage("cat", signal)).rejects.toMatchObject({
+    status: 502,
+  });
+  expect(request).toHaveBeenCalledTimes(3);
+});
+it("supports explicitly selected Pollinations without sending an API credential", async () => {
+  vi.stubEnv("IMAGE_MODEL", "pollinations/default");
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(new Uint8Array(png)));
+  vi.stubGlobal("fetch", request);
+  const image = await generateImage("a cat", new AbortController().signal);
+  expect(image.model).toBe("pollinations/default");
+  expect(request.mock.calls[0][0]).toContain(
+    "https://image.pollinations.ai/prompt/a%20cat",
+  );
+  expect(request.mock.calls[0][1].headers).toBeUndefined();
 });

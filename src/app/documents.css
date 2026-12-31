@@ -1,0 +1,222 @@
+.document-result > p {
+  margin: 0 0 12px;
+  font-size: 15px;
+}
+.file-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 16px;
+  margin: 9px 0;
+  width: min(100%, 530px);
+  background: linear-gradient(
+    112deg,
+    var(--panel),
+    color-mix(in srgb, var(--panel) 78%, var(--bg))
+  );
+  box-shadow: 0 6px 18px #0001;
+}
+.file-badge {
+  --file-color: #80b5ff;
+  color: var(--file-color);
+  background: color-mix(in srgb, var(--file-color) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--file-color) 14%, transparent);
+  width: 44px;
+  height: 48px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.file-badge[data-format="pdf"] {
+  --file-color: #ff8b82;
+}
+.file-badge[data-format="xlsx"],
+.file-badge[data-format="csv"] {
+  --file-color: #6edbae;
+}
+.file-badge[data-format="pptx"] {
+  --file-color: #ffac77;
+}
+.file-badge[data-format="txt"],
+.file-badge[data-format="md"] {
+  --file-color: #bba3ff;
+}
+.light .file-badge {
+  filter: saturate(1.5) brightness(0.72);
+}
+.file-name {
+  flex: 1;
+  min-width: 0;
+}
+.file-name strong {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+.file-name small,
+.file-formats small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  margin-top: 3px;
+}
+.file-download {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  color: #30220d;
+  background: var(--gold);
+  flex: none;
+  border-radius: 22px;
+  padding: 10px 15px;
+  font-weight: 700;
+  font-size: 13px;
+}
+.file-download:hover {
+  background: #ffdb90;
+}
+.file-preview,
+.message-actions .export-action {
+  font-size: 12px;
+  font-weight: 600;
+  gap: 5px;
+  color: var(--muted);
+}
+.file-preview {
+  padding: 6px 0;
+}
+.file-preview:hover {
+  color: var(--gold);
+}
+.file-preview[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+.file-preview-content {
+  padding: 8px 0 10px;
+}
+.file-preparing {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.modal.export-dialog {
+  width: min(470px, 100%);
+  padding: 28px;
+}
+.export-dialog h2 {
+  font-size: 22px;
+}
+.file-formats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+  margin: 12px 0 22px;
+}
+.file-formats button {
+  justify-content: flex-start;
+  text-align: left;
+  border-radius: 13px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.file-formats button:hover {
+  background: var(--panel);
+}
+.file-formats button[aria-pressed="true"] {
+  background: var(--soft);
+  border-color: var(--gold);
+}
+.file-formats .file-badge {
+  width: 34px;
+  height: 38px;
+  border-radius: 9px;
+}
+.file-formats .file-badge svg {
+  width: 18px;
+}
+.file-formats .gold {
+  margin-left: auto;
+}
+.file-input {
+  position: relative;
+}
+.file-input span {
+  position: absolute;
+  right: 13px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--quiet);
+}
+.modal .file-input input:not([type="checkbox"]) {
+  padding-right: 62px;
+}
+.export-dialog [role="alert"] {
+  color: #f58075;
+  font-size: 13px;
+}
+@media (max-width: 600px) {
+  .file-card {
+    gap: 10px;
+    padding: 12px;
+    border-radius: 15px;
+  }
+  .file-card .file-badge {
+    width: 36px;
+    height: 41px;
+    border-radius: 10px;
+  }
+  .file-download {
+    width: 36px;
+    height: 36px;
+    padding: 0;
+  }
+  .file-download span {
+    display: none;
+  }
+  .file-name strong {
+    font-size: 13px;
+  }
+  .modal.export-dialog {
+    padding: 19px;
+  }
+  .file-formats button {
+    gap: 6px;
+    font-size: 12px;
+    padding: 8px;
+  }
+  .file-formats .file-badge {
+    width: 27px;
+    height: 32px;
+  }
+}
+@media (max-width: 390px) {
+  .file-formats .gold {
+    display: none;
+  }
+  .file-formats {
+    gap: 6px;
+  }
+  .file-formats button {
+    padding: 7px;
+  }
+}
+@media (max-width: 350px) {
+  .file-formats .file-badge {
+    display: none;
+  }
+  .file-formats .gold {
+    display: block;
+  }
+}

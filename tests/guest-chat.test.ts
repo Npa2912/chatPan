@@ -110,6 +110,49 @@ describe("guest chat", () => {
       expect((await request(invalid)).status).toBe(400);
     expect(fetch).not.toHaveBeenCalled();
   });
+  it("drafts a new file with the selected model, returning the file in memory only", async () => {
+    vi.stubEnv("CHATPAN_OPENAI_API_KEY", "test-only");
+    vi.stubEnv("OPENAI_BASE_URL", "https://provider.example/v1");
+    vi.stubEnv("OPENAI_WIRE_API", "responses");
+    vi.stubEnv("OPENAI_MODEL_WIRE_API", "{}");
+    const save = vi.spyOn(db.attachment, "create");
+    const content = "# Ôn tập";
+    const upstream = vi.fn(async (url: string, options?: RequestInit) => {
+      if (url.endsWith("/models"))
+        return Response.json({ data: [{ id: "guest-model" }] });
+      const payload = JSON.parse(String(options?.body));
+      expect(payload.instructions).toContain(
+        "chatPan tự tạo và đính kèm tệp Word",
+      );
+      expect(payload.store).toBe(false);
+      const delta = JSON.stringify({
+        type: "response.output_text.delta",
+        delta: content,
+      });
+      return new Response(
+        "data: " +
+          delta +
+          '\n\ndata: {"type":"response.completed","response":{"status":"completed"}}\n\n',
+        { headers: { "Content-Type": "text/event-stream" } },
+      );
+    });
+    vi.stubGlobal("fetch", upstream);
+    const response = await request({
+      turns: [user("Soạn file Word kế hoạch ôn tập")],
+    });
+    const events = (await response.text())
+      .trim()
+      .split("\n")
+      .map((row) => JSON.parse(row));
+    expect(events.at(-1)).toEqual({ done: true, success: true });
+    const file = events.find((e) => e.documents)?.documents[0];
+    expect(file.name).toBe("Ôn tập.docx");
+    expect(Buffer.from(file.base64, "base64").subarray(0, 2).toString()).toBe(
+      "PK",
+    );
+    expect(save).not.toHaveBeenCalled();
+    expect(response.headers.has("set-cookie")).toBe(false);
+  });
   it("keeps complete pairs within the context budget and sends no metadata", () => {
     const messages = [
       { ...user("a"), id: "id", attachmentIds: ["file"] },

@@ -9,11 +9,22 @@
 - Màn hình chào hiển thị hành tinh có vành vàng trên nền sao. Nút Hiệu ứng bật hoặc tắt chuyển động của sao. Mặc định tôn trọng chế độ giảm chuyển động trên thiết bị.
 - Khách có thể chat văn bản, bật Phân tích sâu và tạo lại câu trả lời bằng model mặc định. Lịch sử chỉ nằm trong bộ nhớ của trang đang mở. Tải lại trang, bấm Chat mới hoặc đăng nhập sẽ xóa đoạn chat khách.
 - Mỗi yêu cầu đến `POST /api/guest/chat` gửi tối đa 39 tin gần nhất (60.000 ký tự) làm ngữ cảnh cho nhà cung cấp AI. chatPan không tạo phiên, cuộc trò chuyện hay bản ghi tin nhắn cho khách. Máy chủ chỉ đếm số yêu cầu khách để giới hạn tổng cộng 60 lượt/phút. Chính sách xử lý dữ liệu của nhà cung cấp AI vẫn áp dụng.
-- Đăng nhập để lưu các cuộc trò chuyện mới, dùng tệp và tạo ảnh. Trợ lý xưng Píp và gọi người dùng theo tên hiển thị của tài khoản, lấy tên cuối với tên Việt Nam và không suy đoán từ email.
+- Đăng nhập để lưu các cuộc trò chuyện mới, tải tệp lên và tạo ảnh. Trợ lý xưng Píp và gọi người dùng theo tên hiển thị của tài khoản, lấy tên cuối với tên Việt Nam và không suy đoán từ email.
 - Nhấn Ctrl + K hoặc ⌘ + K để tìm cả tiêu đề lẫn nội dung. Có thể dùng lại tệp từ thư viện và sao chép riêng từng khối mã.
 - Nút **Phân tích sâu** bổ sung hướng dẫn kiểm tra giả định, phép tính và giải thích kết luận. Model giữ cấu hình suy luận của nhà cung cấp.
 - Khi câu lệnh tạo ảnh được nhận diện, nút **Tạo ảnh** sáng lên. Bấm lại để gửi dưới dạng văn bản. Không gửi lại tự động yêu cầu bị từ chối.
 - Chạy `npm run db:migrate` trước khi khởi động bản mới. Cột `Message.imageMode` ghi lại lựa chọn OCR cho các tin nhắn mới. Tin nhắn cũ thiếu thông tin này được gán `vision`. Mỗi lượt ưu tiên các tệp mới nhất, tối đa 16 tệp và 4 ảnh Vision trong ngữ cảnh.
+
+## Tạo và tải tệp trong chat
+
+- Nhắn “Soạn kế hoạch học 7 ngày và gửi file Word” để Píp soạn nội dung và đính kèm tệp. Nếu đã có câu trả lời, nhắn “Gửi file Word cho t” để xuất lại nội dung đó mà không cần gọi model thêm. Có thể yêu cầu tối đa ba định dạng cùng lúc.
+- Dùng **Xem nội dung** để đọc bản thảo, **Tải xuống** để nhận tệp hoặc **Xuất tệp** dưới câu trả lời để tự đặt tên và chọn Word (.docx), Excel (.xlsx), PowerPoint (.pptx), PDF, CSV, TXT hoặc Markdown. Tính năng xuất thủ công chỉ tạo bản tải xuống.
+- Tệp được tạo tự động cho tài khoản đăng nhập nằm trong **Thư viện tệp**. Chỉ chủ tài khoản được tải hoặc xóa chúng. Xóa cuộc trò chuyện không xóa bản trong thư viện. Khi xóa tệp trong thư viện, văn bản gốc vẫn còn trong hội thoại.
+- Khách nhận tệp ngay trong tab đang mở. chatPan không lưu nội dung hay tệp của khách. Tải xuống trước khi tải lại, đăng nhập hoặc mở chat mới.
+- Máy chủ chuyển nội dung Markdown thành tài liệu có tiêu đề, danh sách và bảng. Giới hạn tổng dung lượng mỗi lượt là 8 MB. Không chạy mã, công thức bảng tính hay tải hình ảnh từ liên kết bên ngoài. Bản xuất dựng lại nội dung, không giữ nguyên bố cục của tệp gốc.
+- Sau khi cập nhật, chạy `npm ci` để cài thư viện xuất tệp. Bản này dùng lại bảng Attachment và Message hiện có.
+
+Nếu dùng máy chủ tạo ảnh riêng, đặt `IMAGE_MODEL`, `IMAGE_BASE_URL` và `IMAGE_API_KEY`. Để chọn Pollinations, đặt `IMAGE_MODEL=pollinations/default`. Khi bỏ trống `IMAGE_MODEL`, ứng dụng dùng cấu hình `DEFAULT_IMAGE_MODEL` và nhà cung cấp hiện có, tránh tự động gửi mô tả ảnh đến dịch vụ khác khi cấu hình thiếu.
 
 ## Chạy trên máy phát triển
 
@@ -66,7 +77,7 @@ Cookie phiên được mã hóa/xác thực bằng thư viện iron-session; ses
 - Markdown, code highlighting, bảng, KaTeX; giao diện responsive, sidebar thu gọn/drawer mobile, theme được lưu, dialog có focus trap và Escape.
 - Upload riêng tư: JPEG/PNG/WebP được giải mã và re-encode; PDF/DOCX/TXT/CSV/XLSX được trích xuất nội dung. Tệp gốc được lưu trong database và chỉ chủ sở hữu tải được. Tối đa 8 MB/tệp, 4 tệp/tin nhắn, 25 triệu pixel/ảnh; ảnh được resize tối đa 2048px. Library cho xem danh sách và xóa.
 - OCR cục bộ là lựa chọn riêng, chỉ trích xuất chữ. Vision gửi ảnh qua `image_url`; khả năng hiểu ảnh phụ thuộc model thực tế. Dữ liệu OCR không được quảng cáo là hiểu toàn bộ hình ảnh.
-- Chat và Image Studio dùng `/images/generations`, lưu lịch sử, xem/tải/xóa ảnh thật. Chat tự nhận yêu cầu trực tiếp như “tạo ảnh wukong 3D đẹp”, hoặc bật nút **Tạo ảnh** để nhập mô tả tự do. Hiện chỉ chấp nhận `b64_json`; không tự fetch URL tùy ý do provider trả về.
+- Chat và Image Studio dùng `/images/generations`, lưu lịch sử, xem/tải/xóa ảnh thật. Chat tự nhận yêu cầu trực tiếp như “tạo ảnh wukong 3D đẹp”, hoặc bật nút **Tạo ảnh** để nhập mô tả tự do. Ưu tiên `b64_json`. Với máy chủ ảnh cấu hình riêng, ứng dụng cũng nhận URL ảnh cùng nguồn.
 - Trang quản trị theo role: số user/hội thoại/request đã ghi nhận, nhóm model/thành công/thất bại streaming, thử danh sách model. Không hiện hội thoại riêng hoặc key.
 
 Để cấp quyền quản trị cho tài khoản đã đăng ký, chạy với quyền quản trị database:
@@ -110,7 +121,7 @@ Key chỉ nằm trong `OPENAI_API_KEY` phía server; cloud dành riêng tên nà
 
 `POST /responses` nhận `instructions` từ chỉ dẫn system và `input` từ toàn bộ context đã chọn ở PostgreSQL. Tin nhắn user dùng `input_text`/`input_image`; lịch sử assistant dùng easy-input message dạng text. `store:false` và không có `previous_response_id`: hội thoại không phụ thuộc trạng thái ở provider. Event parser chỉ hiển thị `response.output_text.delta`; không đưa reasoning hoặc tool arguments lên UI. Luồng chỉ thành công khi có `response.completed`, còn `response.failed`, `response.incomplete`, error/refusal và luồng bị cắt được báo riêng. Hủy chat ngắt upstream và giải phóng lease PostgreSQL.
 
-Catalog `/models` chỉ xác nhận model có tên trong danh sách. Trước khi UI chọn model mặc định hoặc đổi model, `POST /api/models/validate` (cần đăng nhập) thực hiện một probe văn bản ngắn tối đa 256 output tokens bằng đúng giao thức. **Probe có thể được nhà cung cấp tính phí**. Kết quả thành công được cache 5 phút theo base URL, credential, model và giao thức; không cache lỗi. Kiểm tra này không chứng minh model hỗ trợ Vision hoặc tạo ảnh. Chat vẫn kiểm tra lại catalog và quyền thực tế qua request upstream.
+Catalog `/models` chỉ xác nhận model có tên trong danh sách. Trước khi UI chọn model mặc định hoặc đổi model, `POST /api/models/validate` (cần đăng nhập) thực hiện một probe văn bản ngắn tối đa 256 output tokens bằng đúng giao thức. **Probe có thể được nhà cung cấp tính phí**. Kết quả thành công được cache 10 phút theo base URL, credential, model và giao thức; không cache lỗi. Kiểm tra này không chứng minh model hỗ trợ Vision hoặc tạo ảnh. Chat vẫn kiểm tra lại catalog và quyền thực tế qua request upstream.
 
 Lỗi trước khi stream trả JSON an toàn gồm `code`, `providerStatus` và `protocol`; ví dụ app HTTP 502 + `providerStatus:403` nghĩa là provider từ chối quyền, không phải phiên đăng nhập của chatPan. Lỗi sau khi stream bắt đầu được gửi trong NDJSON với `error` và kết thúc bằng `done:true, success:false`. Nội dung lỗi gốc của provider và key không được chuyển ra frontend hoặc console.
 
