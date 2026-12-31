@@ -612,15 +612,12 @@ export function attachPuppet(e, t, n, r) {
       let e = window.speechSynthesis;
       if (e.speaking) return;
       C = new SpeechSynthesisUtterance(n.current.greeting);
-      let voices = e.getVoices();
-      let lang = n.current.hasName ? "vi" : "en";
-      let voice =
-        voices.find(
-          (v) => v.localService && v.lang.toLowerCase().startsWith(lang),
-        ) ||
-        voices.find(
-          (v) => v.localService && v.lang.toLowerCase().startsWith("en"),
-        );
+      // Keep Vietnamese names in Vietnamese even if the only installed
+      // local voice is English. Let the browser resolve the requested locale.
+      const lang = n.current.hasName ? "vi" : "en";
+      const voice = e
+        .getVoices()
+        .find((v) => v.localService && v.lang.toLowerCase().startsWith(lang));
       if (voice) C.voice = voice;
       C.lang = voice?.lang || (n.current.hasName ? "vi-VN" : "en-US");
       C.pitch = 1.35;
@@ -833,17 +830,23 @@ export function attachPuppet(e, t, n, r) {
     );
     let Et = O ? L(E, 0.25, 0.47) - L(E, 1.7, 2.04) : 0;
     ot(a.hi, Et);
-    let en = Math.min(1.08, me / (P * 400)),
-      tn = Math.min(164 * P, me / 2 - 68 * P * en - 7);
+    // Bubble coordinates are in stage pixels, independent of the puppet scale.
+    const width = Number(a.hi.dataset.width);
+    const bubbleScale = Math.min(
+      Ee(P * 1.24, 0.76, 1.08),
+      (me - M - 58 * P - 16) / width,
+    );
+    const half = (width * bubbleScale) / 2;
+    const bubbleX = Math.min(M + 85 * P + half, me - half - 16);
     if (
       (z(
         a.hi,
-        nt(M + tn, Math.max(26, N + P * (35 + A * 4))) +
+        nt(bubbleX, Math.max(40 * bubbleScale, N + P * (35 + A * 4))) +
           rt(-7 + 2 * j) +
           it(
             Math.max(
               0.01,
-              en *
+              bubbleScale *
                 Et *
                 (1 + 0.14 * Math.sin((E - 0.3) * 15) * Math.exp(-E * 1.75)),
             ),
@@ -1649,6 +1652,11 @@ function _t({ name: e }) {
   });
 }
 export function Puppet({ greeting = "Hello!" }) {
+  const width = Math.min(
+    200,
+    Math.max(130, 32 + Array.from(greeting).length * 13.6),
+  );
+  const side = width / 2 - 25;
   return /* @__PURE__ */ I.jsxs(`svg`, {
     className: `puppet`,
     "aria-hidden": `true`,
@@ -1771,10 +1779,11 @@ export function Puppet({ greeting = "Hello!" }) {
       }),
       /* @__PURE__ */ I.jsxs(`g`, {
         id: `hi`,
+        "data-width": width,
         opacity: `0`,
         children: [
           /* @__PURE__ */ I.jsx(`path`, {
-            d: `M-40 -25H40A25 25 0 0 1 40 25H-11Q-25 38-39 38Q-31 30-33 25H-40A25 25 0 0 1-40-25Z`,
+            d: `M-${side} -25H${side}A25 25 0 0 1 ${side} 25H-11Q-25 38-39 38Q-31 30-33 25H-${side}A25 25 0 0 1-${side}-25Z`,
             fill: `url(#voiceFill)`,
             stroke: `#ffcf75`,
             strokeWidth: `2`,
@@ -1783,11 +1792,11 @@ export function Puppet({ greeting = "Hello!" }) {
             x: `0`,
             y: `8.6`,
             fill: `#402512`,
-            fontSize: greeting.length > 9 ? "18" : "23",
+            fontSize: "23",
             fontWeight: `830`,
             letterSpacing: `-.5`,
             textAnchor: `middle`,
-            textLength: greeting.length > 12 ? "104" : undefined,
+            textLength: greeting.length > 12 ? width - 24 : undefined,
             lengthAdjust: "spacingAndGlyphs",
             children: greeting,
           }),

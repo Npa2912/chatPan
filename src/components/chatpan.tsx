@@ -59,7 +59,7 @@ import {
 } from "lucide-react";
 import { Mark } from "./orbit";
 import { PipLayer, PipSky, PipBadge, type PipAction } from "./pip";
-import { pipGreeting, pipName } from "@/lib/pip-persona";
+import { pipGreeting, pipName, pipPreferences } from "@/lib/pip-persona";
 import { MessageContent } from "./message-content";
 import { wantsImage, type ChatTask } from "@/lib/image-intent";
 import { Dialog } from "./ui/dialog";
@@ -1098,13 +1098,16 @@ export default function ChatPan() {
                           {m.role === "assistant" ? (
                             <PipBadge />
                           ) : (
-                            account?.name[0]
+                            (givenName ||
+                              account?.name)?.[0]?.toLocaleUpperCase("vi")
                           )}
                         </div>
                         <div className="message-body">
                           <div className="message-meta">
                             <strong>
-                              {m.role === "assistant" ? "Píp" : account?.name}
+                              {m.role === "assistant"
+                                ? "Píp"
+                                : givenName || account?.name}
                             </strong>
                             <time>
                               {new Date(m.createdAt).toLocaleTimeString(
@@ -1416,11 +1419,19 @@ export default function ChatPan() {
             )}
             {welcome && (
               <PipLayer
-                key={pipCycle}
+                key={`${pipCycle}:${account?.id ?? "guest"}:${greeting}`}
                 slot={pipSlot}
                 trigger={pipTrigger}
                 playing={effects && !reducedMotion}
-                voice={pipVoice && !authOpen && !settings && !help}
+                voice={
+                  pipVoice &&
+                  !loading &&
+                  !authOpen &&
+                  !settings &&
+                  !help &&
+                  !sidebar &&
+                  !tokenAction
+                }
                 pulling={pulling}
                 finish={finishPull}
                 greeting={greeting}
@@ -1433,7 +1444,7 @@ export default function ChatPan() {
           <section className="content-page">
             <div className="eyebrow">KHÔNG GIAN CÁ NHÂN</div>
             <h1>
-              Chào {account?.name || "bạn"} <span className="gold">✦</span>
+              Chào {givenName || "bạn"} <span className="gold">✦</span>
             </h1>
             <p>Tiếp nối những ý tưởng còn dang dở.</p>
             <div className="stat-grid">
@@ -1969,6 +1980,11 @@ export default function ChatPan() {
             <X size={20} />
           </button>
           <h2>Cài đặt cá nhân</h2>
+          {givenName && (
+            <p>
+              Píp sẽ gọi bạn là <strong>{givenName}</strong>.
+            </p>
+          )}
           <p>
             {account.email} ·{" "}
             {account.verified ? "Đã xác minh" : "Chưa xác minh email"}
@@ -2002,7 +2018,7 @@ export default function ChatPan() {
               Chỉ dẫn cho trợ lý
               <textarea
                 name="systemPrompt"
-                defaultValue={account.settings.systemPrompt}
+                defaultValue={pipPreferences(account.settings.systemPrompt)}
                 maxLength={4000}
               />
             </label>

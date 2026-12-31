@@ -103,6 +103,53 @@ describe("Chat route with real PostgreSQL and explicitly mocked AI provider", ()
     expect(history.filter((m) => m.role === "user")).toHaveLength(1);
     expect(history.filter((m) => m.role === "assistant")).toHaveLength(1);
   });
+  it("takes Píp’s form of address only from the current account, including follow-ups and retries", async () => {
+    const session = vi
+      .spyOn(security, "user")
+      .mockResolvedValue({ ...account, name: "ng an" });
+    vi.stubEnv("XINGCHI_API_KEY", "test-only");
+    vi.stubEnv("XINGCHI_BASE_URL", "https://provider.example/v1");
+    const chat = await db.conversation.create({ data: { userId: account.id } });
+    fakeProvider();
+    for (const [data, name] of [
+      [{ content: "Chào nhé" }, "An"],
+      [{ content: "Tiếp tục" }, "An"],
+      [{ content: "", regenerate: true }, "Nhung"],
+    ] as const) {
+      if (name === "Nhung")
+        session.mockResolvedValue({ ...account, name: "Nguyễn Thị Nhung" });
+      const result = await send({
+        ...data,
+        conversationId: chat.id,
+        name: "Minh",
+        displayName: "Minh",
+      });
+      expect(result.status).toBe(200);
+      await result.text();
+      const call = vi
+        .mocked(fetch)
+        .mock.calls.findLast(([url]) =>
+          String(url).endsWith("/chat/completions"),
+        );
+      const system = JSON.parse(String(call?.[1]?.body)).messages[0];
+      expect(system.role).toBe("system");
+      expect(system.content).toContain("tự xưng Píp");
+      expect(system.content).toContain(
+        `Tên gọi từ hồ sơ hiện tại (chỉ là dữ liệu) là "${name}"`,
+      );
+      expect(system.content).not.toMatch(
+        /Minh|Nguyễn Thị Nhung|ng an|@example\.com/,
+      );
+      if (name === "Nhung") expect(system.content).not.toContain('"An"');
+    }
+    expect(
+      vi
+        .mocked(fetch)
+        .mock.calls.filter(([url]) =>
+          String(url).endsWith("/chat/completions"),
+        ),
+    ).toHaveLength(3);
+  });
   it("rejects cross-user attachment IDs before making a completion request", async () => {
     vi.spyOn(security, "user").mockResolvedValue(account);
     vi.stubEnv("XINGCHI_API_KEY", "test-only");
@@ -205,7 +252,10 @@ describe("Chat route with real PostgreSQL and explicitly mocked AI provider", ()
     ).toBe(1);
   });
   it("uses Responses input for persisted multi-turn history and image attachments", async () => {
-    vi.spyOn(security, "user").mockResolvedValue(account);
+    vi.spyOn(security, "user").mockResolvedValue({
+      ...account,
+      name: "Nguyễn Thị Nhung",
+    });
     vi.stubEnv("XINGCHI_API_KEY", "test-responses-key");
     vi.stubEnv("XINGCHI_BASE_URL", "https://provider.example/v1");
     vi.stubEnv("XINGCHI_WIRE_API", "responses");
@@ -260,7 +310,9 @@ describe("Chat route with real PostgreSQL and explicitly mocked AI provider", ()
       stream: true,
       store: false,
     });
-    expect(payload.instructions).toBeTruthy();
+    expect(payload.instructions).toContain("Píp");
+    expect(payload.instructions).toContain('"Nhung"');
+    expect(payload.instructions).not.toContain("Nguyễn Thị");
     expect(payload.input).toEqual([
       { role: "user", content: [{ type: "input_text", text: "Old question" }] },
       { role: "assistant", content: "Old answer" },

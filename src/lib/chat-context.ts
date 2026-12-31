@@ -1,7 +1,7 @@
 import type { ChatMessage, ChatContent } from "./provider";
 import { db } from "./db";
 import { HttpError } from "./security";
-import { pipPersona } from "./pip-persona";
+import { pipPersona, pipPreferences } from "./pip-persona";
 
 type Turn = {
   role: string;
@@ -37,7 +37,7 @@ export async function chatContext(
 ): Promise<ChatMessage[]> {
   const system = [
     ...instructions,
-    preferences?.trim(),
+    pipPreferences(preferences?.trim() ?? ""),
     pipPersona(profileName),
     detailed &&
       "Phân tích kỹ vấn đề. Kiểm tra các giả định, phép tính và trường hợp biên trước khi trả lời. Trình bày kết luận, căn cứ và ví dụ cụ thể khi hữu ích.",
