@@ -414,6 +414,34 @@ describe("Responses API — explicitly mocked provider", () => {
   });
 });
 
+it("forwards the optional public summary flag through openChat", async () => {
+  config();
+  const events =
+    'data: {"type":"response.reasoning_summary_text.delta","delta":"Summary"}\n\n' +
+    'data: {"type":"response.output_text.delta","delta":"Report"}\n\n' +
+    complete;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      new Response(events, {
+        headers: { "Content-Type": "text/event-stream" },
+      }),
+    ),
+  );
+  const messages = [{ role: "user" as const, content: "hello" }];
+  const signal = new AbortController().signal;
+  const chat = await openChat("gpt-6.1-sol", messages, signal, undefined, true);
+  expect(await collect(chat.deltas)).toContain("Summary");
+  const document = await openChat(
+    "gpt-6.1-sol",
+    messages,
+    signal,
+    undefined,
+    false,
+  );
+  expect(await collect(document.deltas)).toBe("Report");
+});
+
 it("keeps optional provider summaries out of a document and rejects incomplete Claude streams", async () => {
   const summary =
     'data: {"type":"response.reasoning_summary_text.delta","delta":"Summary"}\n\n';
