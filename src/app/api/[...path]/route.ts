@@ -19,6 +19,7 @@ import {
   validateModelAccess,
   ProviderError,
 } from "@/lib/provider";
+import { GUEST_MAX_CHARS, GUEST_MAX_TURNS } from "@/lib/guest-chat";
 import { chatContext } from "@/lib/chat-context";
 import { wantsImage } from "@/lib/image-intent";
 import { generateImage } from "@/lib/image-generation";
@@ -73,6 +74,121 @@ async function body(request: Request) {
     if (e instanceof HttpError) throw e;
     throw new HttpError(400, "JSON không hợp lệ.");
   }
+}
+
+const guestRequest = z.strictObject({
+  turns: z
+    .array(
+      z.strictObject({
+        role: z.enum(["user", "assistant"]),
+        content: z
+          .string()
+          .min(1)
+          .max(GUEST_MAX_CHARS)
+          .refine((value) => !!value.trim()),
+      }),
+    )
+    .min(1)
+    .max(GUEST_MAX_TURNS)
+    .refine(
+      (turns) =>
+        turns.length % 2 === 1 &&
+        turns.every(
+          (turn, index) =>
+            turn.role === (index % 2 === 0 ? "user" : "assistant") &&
+            (turn.role === "assistant" || turn.content.length <= 24000),
+        ) &&
+        turns.reduce((size, turn) => size + turn.content.length, 0) <=
+          GUEST_MAX_CHARS,
+    ),
+  detailed: z.boolean().default(false),
+});
+
+// This route never opens a session, looks up a conversation or accepts asset IDs.
+// The guest cannot choose an arbitrary model or supply system instructions.
+async function guestChat(request: NextRequest) {
+  const { turns, detailed } = guestRequest.parse(await body(request));
+  await rateLimit("guest:chat:global", 60, 60);
+  const available = await models(request.signal);
+  const selected = available.find((m) => m.default) ?? available[0];
+  if (!selected) throw new HttpError(503, "Chưa có model khả dụng.");
+  const messages = await chatContext(
+    turns.map((turn) => ({ ...turn, attachmentIds: [], imageMode: "vision" })),
+    null,
+    undefined,
+    detailed,
+  );
+  const upstreamAbort = new AbortController();
+  const { deltas } = await openChat(
+    selected.id,
+    messages,
+    AbortSignal.any([request.signal, upstreamAbort.signal]),
+  );
+  return chatStream(request, upstreamAbort, deltas);
+}
+
+function chatStream(
+  request: NextRequest,
+  upstreamAbort: AbortController,
+  deltas: AsyncIterable<string>,
+  hooks?: {
+    save: (output: string, success: boolean) => Promise<void>;
+    release: () => Promise<unknown>;
+  },
+) {
+  const encoder = new TextEncoder();
+  let cancelled = false;
+  const stream = new ReadableStream({
+    cancel() {
+      cancelled = true;
+      upstreamAbort.abort();
+    },
+    async start(controller) {
+      let output = "";
+      let success = false;
+      const emit = (data: unknown) => {
+        if (!cancelled && !request.signal.aborted)
+          controller.enqueue(encoder.encode(JSON.stringify(data) + "\n"));
+      };
+      try {
+        for await (const delta of deltas) {
+          if (output.length + delta.length > 200000)
+            throw new Error("Output limit exceeded");
+          output += delta;
+          emit({ delta });
+        }
+        if (!output.trim()) throw new Error("empty");
+        success = true;
+      } catch (error) {
+        if (!request.signal.aborted)
+          emit(
+            error instanceof ProviderError
+              ? {
+                  error: error.message,
+                  code: error.code,
+                  providerStatus: error.upstreamStatus,
+                  protocol: error.protocol,
+                }
+              : { error: "Phản hồi bị gián đoạn. Bạn có thể thử tạo lại." },
+          );
+      } finally {
+        try {
+          await hooks?.save(output, success);
+          if (!request.signal.aborted) emit({ done: true, success });
+        } finally {
+          await hooks?.release();
+          if (!cancelled) controller.close();
+        }
+      }
+    },
+  });
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "application/x-ndjson",
+      "Cache-Control": "no-store",
+      "X-Accel-Buffering": "no",
+    },
+  });
 }
 
 async function handler(
@@ -192,6 +308,8 @@ async function handler(
       }
       throw new HttpError(404, "Không tìm thấy.");
     }
+    if (route === "guest/chat" && method === "POST")
+      return await guestChat(request);
     const account = await user();
     if (method !== "GET") await rateLimit("write:" + account.id, 60, 60);
     if (route === "me") {
@@ -569,87 +687,40 @@ async function handler(
           throw error;
         }
       }
-      const encoder = new TextEncoder();
-      let cancelled = false;
-      const stream = new ReadableStream({
-        cancel() {
-          cancelled = true;
-          upstreamAbort.abort();
-        },
-        async start(controller) {
-          let output = "";
-          let success = false;
-          const emit = (data: unknown) => {
-            if (!cancelled)
-              controller.enqueue(encoder.encode(JSON.stringify(data) + "\n"));
-          };
-          try {
-            for await (const delta of deltas) {
-              if (output.length + delta.length > 200000)
-                throw new Error("Output limit exceeded");
-              output += delta;
-              emit({ delta });
-            }
-            if (!output.trim()) throw new Error("empty");
-            success = true;
-          } catch (error) {
-            if (!request.signal.aborted)
-              emit(
-                error instanceof ProviderError
-                  ? {
-                      error: error.message,
-                      code: error.code,
-                      providerStatus: error.upstreamStatus,
-                      protocol: error.protocol,
-                    }
-                  : { error: "Phản hồi bị gián đoạn. Bạn có thể thử tạo lại." },
-              );
-          } finally {
-            try {
-              if (output.trim() && (!replaceAssistantId || success)) {
-                await db.$transaction(async (tx) => {
-                  if (replaceAssistantId)
-                    await tx.message.deleteMany({
-                      where: {
-                        id: replaceAssistantId,
-                        conversationId: conversation.id,
-                      },
-                    });
-                  await tx.message.create({
-                    data: {
-                      conversationId: conversation.id,
-                      role: "assistant",
-                      content: output,
-                    },
-                  });
+      return chatStream(request, upstreamAbort, deltas, {
+        async save(output, success) {
+          if (output.trim() && (!replaceAssistantId || success)) {
+            await db.$transaction(async (tx) => {
+              if (replaceAssistantId)
+                await tx.message.deleteMany({
+                  where: {
+                    id: replaceAssistantId,
+                    conversationId: conversation.id,
+                  },
                 });
-              }
-              await db.conversation.update({
-                where: { id: conversation.id },
+              await tx.message.create({
                 data: {
-                  updatedAt: new Date(),
-                  ...(pendingUser && history.length === 1
-                    ? { title: prompt.slice(0, 70) || "Phân tích tệp" }
-                    : {}),
+                  conversationId: conversation.id,
+                  role: "assistant",
+                  content: output,
                 },
               });
-              await db.apiUsage.create({
-                data: { userId: account.id, model: input.model, success },
-              });
-              if (!request.signal.aborted) emit({ done: true, success });
-            } finally {
-              await releaseLease?.();
-              if (!cancelled) controller.close();
-            }
+            });
           }
+          await db.conversation.update({
+            where: { id: conversation.id },
+            data: {
+              updatedAt: new Date(),
+              ...(pendingUser && history.length === 1
+                ? { title: prompt.slice(0, 70) || "Phân tích tệp" }
+                : {}),
+            },
+          });
+          await db.apiUsage.create({
+            data: { userId: account.id, model: input.model, success },
+          });
         },
-      });
-      return new Response(stream, {
-        headers: {
-          "Content-Type": "application/x-ndjson",
-          "Cache-Control": "no-store",
-          "X-Accel-Buffering": "no",
-        },
+        release: releaseLease,
       });
     }
     if (route === "images" && method === "GET")

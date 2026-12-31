@@ -51,21 +51,15 @@ import {
   LockKeyhole,
   FileText,
   ChevronRight,
-  Volume2,
-  VolumeX,
+  UserRound,
   Orbit as OrbitIcon,
   Pause,
   Play,
 } from "lucide-react";
-import { Mark } from "./orbit";
-import {
-  PipLayer,
-  PipSky,
-  PipBadge,
-  usePipEffects,
-  type PipAction,
-} from "./pip";
-import { pipGreeting, pipName, pipPreferences } from "@/lib/pip-persona";
+import { Mark, Orbit } from "./orbit";
+import { StarField, useStarEffects } from "./star-field";
+import { pipName, pipPreferences } from "@/lib/pip-persona";
+import { guestTurns } from "@/lib/guest-chat";
 import { MessageContent } from "./message-content";
 import { wantsImage, type ChatTask } from "@/lib/image-intent";
 import { Dialog } from "./ui/dialog";
@@ -115,38 +109,8 @@ async function api(path: string, method = "GET", data?: unknown) {
   return result;
 }
 export default function ChatPan() {
-  const { playing: effects, toggle: toggleEffects } = usePipEffects();
-  const [pipVoice, setPipVoice] = useState(true);
+  const { playing: effects, toggle: toggleEffects } = useStarEffects();
   const [tone, setTone] = useState("gold");
-  const [pulling, setPulling] = useState(false);
-  const pipSlot = useRef<HTMLButtonElement>(null);
-  const pipTrigger = useRef<((action: PipAction) => void) | null>(null);
-  const clickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastTap = useRef(-Infinity);
-  const finishPull = useCallback(() => setPulling(false), []);
-
-  // A suspended tab must not leave the conversation under the curtain.
-  useEffect(() => {
-    if (!pulling) return;
-    const fallback = setTimeout(finishPull, 3200);
-    return () => clearTimeout(fallback);
-  }, [pulling, finishPull]);
-
-  const cancelTap = useCallback(() => {
-    if (clickTimer.current) clearTimeout(clickTimer.current);
-    clickTimer.current = null;
-    lastTap.current = -Infinity;
-  }, []);
-  useEffect(() => cancelTap, [cancelTap]);
-  function playPip(clicks: number) {
-    const now = performance.now();
-    const double = clicks >= 2 || now - lastTap.current <= 415;
-    cancelTap();
-    if (!clicks) return pipTrigger.current?.("talk");
-    if (double) return pipTrigger.current?.("tumble");
-    lastTap.current = now;
-    clickTimer.current = setTimeout(() => pipTrigger.current?.("talk"), 350);
-  }
   const [detailed, setDetailed] = useState(false);
   const [help, setHelp] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
@@ -236,6 +200,15 @@ export default function ChatPan() {
     };
   }, [refresh, loadModels]);
   useEffect(() => {
+    if (account) return;
+    // A browser may restore the entire JS heap on Back, including guest turns.
+    const onRestore = (event: PageTransitionEvent) => {
+      if (event.persisted) window.location.reload();
+    };
+    window.addEventListener("pageshow", onRestore);
+    return () => window.removeEventListener("pageshow", onRestore);
+  }, [account]);
+  useEffect(() => {
     if (follow.current && thread.current)
       thread.current.scrollTop = thread.current.scrollHeight;
   }, [messages, busy, section]);
@@ -300,7 +273,6 @@ export default function ChatPan() {
         setTask("auto");
         setImageMode("vision");
       }
-      finishPull();
       setActive(id);
       setMessages(c.messages);
       setSection("chat");
@@ -312,9 +284,6 @@ export default function ChatPan() {
   }
   function newChat() {
     if (busy || uploading) return;
-    finishPull();
-    cancelTap();
-    if (effects && !messages.length) pipTrigger.current?.("wave");
     ++openSequence.current;
     follow.current = true;
     setShowJump(false);
@@ -355,7 +324,6 @@ export default function ChatPan() {
       return;
     }
     ++openSequence.current;
-    finishPull();
     setSection(next);
     setError("");
     try {
@@ -401,16 +369,13 @@ export default function ChatPan() {
     }
   }
   async function send(regenerate = false) {
-    if (busy || uploading || abort.current) return;
-    if (!account) {
-      setAuthOpen(true);
-      return;
-    }
+    if (loading || busy || uploading || abort.current) return;
+    const guest = !account;
     if (!regenerate && wantsImage(text, task) && attachments.length) {
       setError("Hãy bỏ tệp đính kèm để tạo ảnh hoặc tắt chế độ Tạo ảnh.");
       return;
     }
-    if (!regenerate && !model && !wantsImage(text, task)) {
+    if (account && !regenerate && !model && !wantsImage(text, task)) {
       setError(providerError || "Chọn model trước khi gửi.");
       return;
     }
@@ -424,32 +389,25 @@ export default function ChatPan() {
     abort.current = controller;
     setBusy(true);
     setGeneratingImage(
-      regenerate
-        ? /!\[Ảnh đã tạo\]\(\/api\/images\//.test(
-            messages.at(-1)?.content || "",
-          )
-        : wantsImage(content, task),
+      !guest &&
+        (regenerate
+          ? /!\[Ảnh đã tạo\]\(\/api\/images\//.test(
+              messages.at(-1)?.content || "",
+            )
+          : wantsImage(content, task)),
     );
     setError("");
     let accepted = false;
     let id = active;
-    const introducing = !regenerate && !messages.length;
+    const assistantId = crypto.randomUUID();
     try {
-      if (!id) {
+      if (account && !id) {
         const c = await api("conversations", "POST");
         id = c.id;
         setActive(id);
       }
       if (controller.signal.aborted)
         throw new DOMException("Aborted", "AbortError");
-      // Render the live thread under the moving screen while the model streams.
-      if (introducing && effects && pipSlot.current) {
-        cancelTap();
-        input.current?.blur();
-        const home = pipSlot.current.closest(".start-view");
-        if (home) home.scrollTop = 0;
-        setPulling(true);
-      }
       if (!regenerate) {
         setText("");
         setAttachments([]);
@@ -467,27 +425,35 @@ export default function ChatPan() {
         setMessages((current) =>
           current.at(-1)?.role === "assistant" ? current.slice(0, -1) : current,
         );
-      const response = await fetch("/api/chat", {
+      const response = await fetch(guest ? "/api/guest/chat" : "/api/chat", {
         method: "POST",
+        ...(guest
+          ? { credentials: "omit" as const, cache: "no-store" as const }
+          : {}),
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
-        body: JSON.stringify({
-          conversationId: id,
-          content,
-          model,
-          attachments: attached.map((a) => a.id),
-          regenerate,
-          imageMode,
-          task,
-          detailed,
-        }),
+        body: JSON.stringify(
+          guest
+            ? { turns: guestTurns(messages, content, regenerate), detailed }
+            : {
+                conversationId: id,
+                content,
+                model,
+                attachments: attached.map((a) => a.id),
+                regenerate,
+                imageMode,
+                task,
+                detailed,
+              },
+        ),
       });
       if (!response.ok) {
         const result = await response.json();
         throw new Error(result.error);
       }
+      if (controller.signal.aborted)
+        throw new DOMException("Aborted", "AbortError");
       accepted = true;
-      const assistantId = crypto.randomUUID();
       setMessages((current) => [
         ...current,
         {
@@ -522,9 +488,9 @@ export default function ChatPan() {
               ),
             );
         }
-        if (done) break;
+        if (done || controller.signal.aborted) break;
       }
-      if (!completed || streamError)
+      if (!controller.signal.aborted && (!completed || streamError))
         setError(streamError || "Phản hồi bị gián đoạn. Bạn có thể thử lại.");
     } catch (e) {
       if ((e as Error).name !== "AbortError") {
@@ -534,19 +500,29 @@ export default function ChatPan() {
             : (e as Error).message,
         );
       }
-      if (introducing) finishPull();
-      if (!accepted && !regenerate) {
+      if (guest && !accepted && abort.current === controller)
+        setMessages(messages);
+      if (!accepted && !regenerate && abort.current === controller) {
         setText((current) => current || content);
         setAttachments((current) => (current.length ? current : attached));
       }
     } finally {
-      await refresh().catch(() => {});
-      if (id) {
-        const c = await api("conversations/" + id).catch(() => null);
-        if (c) setMessages(c.messages);
+      if (abort.current === controller) {
+        if (account) {
+          await refresh().catch(() => {});
+          if (id) {
+            const c = await api("conversations/" + id).catch(() => null);
+            if (c) setMessages(c.messages);
+          }
+        } else {
+          // A stopped stream with no tokens should leave the user a retry action.
+          setMessages((current) =>
+            current.filter((m) => m.id !== assistantId || m.content.trim()),
+          );
+        }
+        setBusy(false);
+        abort.current = null;
       }
-      setBusy(false);
-      abort.current = null;
     }
   }
   async function auth(event: FormEvent<HTMLFormElement>) {
@@ -574,7 +550,16 @@ export default function ChatPan() {
         name: data.get("name") || undefined,
         remember: data.get("remember") === "on",
       });
-      setAccount(await api("me"));
+      const profile = await api("me");
+      // A guest thread must never be attached to the next signed-in account.
+      abort.current?.abort();
+      abort.current = null;
+      setBusy(false);
+      setMessages([]);
+      setActive(null);
+      setAttachments([]);
+      if (messages.length) setText("");
+      setAccount(profile);
       setAuthMode("login");
       setShowPassword(false);
       setAuthOpen(false);
@@ -625,11 +610,9 @@ export default function ChatPan() {
   }
   const visible = query ? (matches ?? []) : conversations;
   const welcome = !messages.length;
-  const opening = pulling && !welcome && effects;
   const givenName = pipName(account?.name);
-  const greeting = pipGreeting(account?.name);
   const autoImage = wantsImage(text);
-  const imageIntent = wantsImage(text, task);
+  const imageIntent = !!account && wantsImage(text, task);
   function choosePrompt(prompt: string) {
     setText(prompt);
     setTask("auto");
@@ -690,6 +673,7 @@ export default function ChatPan() {
                 ? "Mô tả ảnh bạn muốn tạo…"
                 : "Hỏi chatPan bất cứ điều gì…"
             }
+            autoComplete="off"
             aria-label="Tin nhắn"
             rows={1}
             maxLength={24000}
@@ -725,7 +709,9 @@ export default function ChatPan() {
             className="attach"
             title="Đính kèm tối đa 4 tệp, 8 MB mỗi tệp"
             aria-label="Đính kèm tệp"
-            onClick={() => fileInput.current?.click()}
+            onClick={() =>
+              account ? fileInput.current?.click() : setAuthOpen(true)
+            }
             disabled={uploading || busy || task === "image"}
           >
             {uploading ? (
@@ -742,6 +728,7 @@ export default function ChatPan() {
               busy || uploading || (!!attachments.length && !imageIntent)
             }
             onClick={() => {
+              if (!account) return setAuthOpen(true);
               setTask(imageIntent ? (autoImage ? "text" : "auto") : "image");
               input.current?.focus();
             }}
@@ -769,7 +756,9 @@ export default function ChatPan() {
             <button
               className="send"
               aria-label="Gửi tin nhắn"
-              disabled={uploading || (!text.trim() && !attachments.length)}
+              disabled={
+                loading || uploading || (!text.trim() && !attachments.length)
+              }
               onClick={() => send()}
             >
               <ArrowUp size={21} />
@@ -798,11 +787,17 @@ export default function ChatPan() {
       </div>
     </div>
   );
-  const disclaimer = (
-    <p className="disclaimer">
-      chatPan có thể mắc lỗi. Hãy kiểm tra thông tin quan trọng.
-    </p>
-  );
+  const disclaimer =
+    !loading && !account ? (
+      <p className="disclaimer guest-note">
+        <strong>Chế độ khách</strong> · ChatPan không lưu lịch sử. Tải lại trang
+        để xóa cuộc trò chuyện.
+      </p>
+    ) : (
+      <p className="disclaimer">
+        chatPan có thể mắc lỗi. Hãy kiểm tra thông tin quan trọng.
+      </p>
+    );
   return (
     <div
       data-tone={tone}
@@ -951,7 +946,7 @@ export default function ChatPan() {
                     : "Đang tìm…"
                 : account
                   ? "Chưa có cuộc trò chuyện nào."
-                  : "Đăng nhập để lưu và xem lại các cuộc trò chuyện."}
+                  : "Bạn có thể trò chuyện ngay. Đăng nhập để lưu các cuộc trò chuyện mới."}
             </p>
           )}
           {visible.map((c) => (
@@ -1054,7 +1049,7 @@ export default function ChatPan() {
         </div>
       </aside>
       <main>
-        {section === "chat" && <PipSky playing={effects} light={light} />}
+        {section === "chat" && <StarField playing={effects} light={light} />}
         <header className="topbar">
           <button
             className="icon mobile-menu"
@@ -1093,7 +1088,7 @@ export default function ChatPan() {
             )}
           </span>
           {account && section === "chat" && (
-            <div className="top-model pip-model">
+            <div className="top-model model-picker">
               <select
                 aria-label="Chọn model"
                 value={model}
@@ -1126,7 +1121,7 @@ export default function ChatPan() {
               )}
             </div>
           )}
-          <div className="pip-account-access">
+          <div className="account-access">
             {account ? (
               <button
                 className="avatar"
@@ -1163,10 +1158,7 @@ export default function ChatPan() {
                   }
                   aria-pressed={effects}
                   title={effects ? "Tạm dừng hiệu ứng sao" : "Bật hiệu ứng sao"}
-                  onClick={() => {
-                    finishPull();
-                    toggleEffects();
-                  }}
+                  onClick={toggleEffects}
                 >
                   <OrbitIcon size={16} />
                   <span>Hiệu ứng</span>
@@ -1176,23 +1168,6 @@ export default function ChatPan() {
                     <Play size={11} className="switch-symbol" />
                   )}
                 </button>
-                <button
-                  className="icon sound"
-                  aria-label={
-                    pipVoice ? "Tắt giọng chào Píp" : "Bật giọng chào Píp"
-                  }
-                  aria-pressed={pipVoice}
-                  onClick={() => {
-                    if (pipVoice) pipTrigger.current?.("mute");
-                    else {
-                      pipTrigger.current?.("unlock");
-                      requestAnimationFrame(() => pipTrigger.current?.("talk"));
-                    }
-                    setPipVoice(!pipVoice);
-                  }}
-                >
-                  {pipVoice ? <Volume2 size={18} /> : <VolumeX size={18} />}
-                </button>
               </>
             )}
             <button className="icon" aria-label="Đổi giao diện" onClick={theme}>
@@ -1200,7 +1175,7 @@ export default function ChatPan() {
             </button>
             {section === "chat" && (
               <button
-                className="welcome-login pip-new-chat"
+                className="welcome-login header-new-chat"
                 aria-label="Chat mới"
                 title="Cuộc trò chuyện mới"
                 onClick={newChat}
@@ -1231,42 +1206,17 @@ export default function ChatPan() {
           </div>
         )}
         {section === "chat" && (
-          <div className={opening ? "pip-stage pull" : "pip-stage"}>
-            {(welcome || opening) && (
-              <div
-                key="home"
-                className="chat-view start-view"
-                inert={opening || undefined}
-              >
+          <div className="chat-stage">
+            {welcome && (
+              <div className="chat-view start-view">
                 <section className="welcome">
-                  <button
-                    type="button"
-                    className="pip-slot"
-                    ref={pipSlot}
-                    aria-label={"Chào Píp: " + greeting}
-                    title="Chạm Píp để chào, chạm hai lần để Píp lăn"
-                    disabled={opening}
-                    onClick={(event) => playPip(event.detail)}
-                    onKeyDown={(event) => {
-                      if (event.key === "ArrowDown") {
-                        event.preventDefault();
-                        cancelTap();
-                        pipTrigger.current?.("tumble");
-                      }
-                    }}
-                  />
+                  <Orbit />
                   <h1>
                     Mọi ý tưởng <span>bắt đầu từ đây.</span>
                   </h1>
                   <p>Bạn muốn khám phá điều gì cùng chatPan?</p>
                 </section>
-                {opening ? (
-                  <div aria-hidden="true" className="composer-wrap">
-                    <div className="composer pip-placeholder" />
-                  </div>
-                ) : (
-                  composer
-                )}
+                {composer}
                 <div className="suggestions">
                   {[
                     {
@@ -1308,7 +1258,7 @@ export default function ChatPan() {
               </div>
             )}
             {!welcome && (
-              <div key="chat" className="descending">
+              <div key="chat" className="conversation-panel">
                 <div className="chat-view inside">
                   <div
                     className="chat-scroll"
@@ -1325,10 +1275,12 @@ export default function ChatPan() {
                         <article key={m.id} className={`message ${m.role}`}>
                           <div className="message-avatar">
                             {m.role === "assistant" ? (
-                              <PipBadge />
-                            ) : (
+                              <Mark size={28} />
+                            ) : account ? (
                               (givenName ||
-                                account?.name)?.[0]?.toLocaleUpperCase("vi")
+                                account.name)?.[0]?.toLocaleUpperCase("vi")
+                            ) : (
+                              <UserRound size={16} />
                             )}
                           </div>
                           <div className="message-body">
@@ -1336,7 +1288,7 @@ export default function ChatPan() {
                               <strong>
                                 {m.role === "assistant"
                                   ? "Píp"
-                                  : givenName || account?.name}
+                                  : givenName || account?.name || "Bạn"}
                               </strong>
                               <time>
                                 {new Date(m.createdAt).toLocaleTimeString(
@@ -1430,32 +1382,6 @@ export default function ChatPan() {
                   {disclaimer}
                 </div>
               </div>
-            )}
-            {opening && (
-              <div className="roller" aria-hidden="true">
-                <i />
-              </div>
-            )}
-            {(welcome || opening) && (
-              <PipLayer
-                key={`${account?.id ?? "guest"}:${greeting}`}
-                slot={pipSlot}
-                trigger={pipTrigger}
-                playing={effects}
-                voice={
-                  pipVoice &&
-                  !loading &&
-                  !authOpen &&
-                  !settings &&
-                  !help &&
-                  !sidebar &&
-                  !tokenAction
-                }
-                pulling={opening}
-                finish={finishPull}
-                greeting={greeting}
-                hasName={Boolean(givenName)}
-              />
             )}
           </div>
         )}
@@ -1704,8 +1630,9 @@ export default function ChatPan() {
           <h2>Bắt đầu trò chuyện</h2>
           <ul className="tips">
             <li>
-              Đăng nhập và chọn model để trò chuyện. Nhấn Enter để gửi, Shift +
-              Enter để xuống dòng.
+              Có thể chat ngay ở chế độ khách. Lịch sử sẽ mất khi tải lại trang,
+              đăng nhập hoặc bắt đầu chat mới. Nhấn Enter để gửi, Shift + Enter
+              để xuống dòng.
             </li>
             <li>
               Nhấn Ctrl + K hoặc ⌘ + K để tìm trong tiêu đề và nội dung đã lưu.
@@ -1869,7 +1796,7 @@ export default function ChatPan() {
                   ? "Tạo tài khoản để lưu ý tưởng của riêng bạn."
                   : authMode === "forgot"
                     ? "Nhập email để nhận liên kết đặt lại mật khẩu."
-                    : "Đăng nhập để tiếp tục cuộc trò chuyện."}
+                    : "Đăng nhập để lưu các cuộc trò chuyện mới, sử dụng tệp và tạo ảnh."}
               </p>
               <form onSubmit={auth}>
                 {authMode === "register" && (

@@ -30,7 +30,7 @@ function excerpt(text: string, limit: number) {
 
 export async function chatContext(
   history: Turn[],
-  userId: string,
+  userId: string | null,
   preferences: string | undefined,
   detailed: boolean,
   profileName?: string,
@@ -55,12 +55,15 @@ export async function chatContext(
   }
   const latest = recent[0];
   const ids = [...new Set(recent.flatMap((t) => t.attachmentIds))].slice(0, 16);
-  const files = ids.length
-    ? await db.attachment.findMany({
-        where: { id: { in: ids }, userId },
-        select: { id: true, name: true, mime: true, text: true },
-      })
-    : [];
+  if (!userId && ids.length)
+    throw new HttpError(401, "Đăng nhập để sử dụng tệp.");
+  const files =
+    userId && ids.length
+      ? await db.attachment.findMany({
+          where: { id: { in: ids }, userId },
+          select: { id: true, name: true, mime: true, text: true },
+        })
+      : [];
   const byId = new Map(files.map((f) => [f.id, f]));
   for (const id of latest.attachmentIds) {
     const file = byId.get(id);
@@ -87,12 +90,13 @@ export async function chatContext(
       ),
     ),
   ].slice(0, 4);
-  const images = imageIds.length
-    ? await db.attachment.findMany({
-        where: { id: { in: imageIds }, userId },
-        select: { id: true, data: true },
-      })
-    : [];
+  const images =
+    userId && imageIds.length
+      ? await db.attachment.findMany({
+          where: { id: { in: imageIds }, userId },
+          select: { id: true, data: true },
+        })
+      : [];
   const bytes = new Map(images.map((file) => [file.id, file.data]));
   const used = new Set<string>();
   let budget = 60000;

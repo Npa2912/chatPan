@@ -528,7 +528,7 @@ test("mobile guest can choose a prompt and return from password recovery", async
   await expect(
     page.getByRole("button", { name: "Phân tích sâu" }),
   ).toHaveAttribute("aria-pressed", "true");
-  await page.getByLabel("Gửi tin nhắn").click();
+  await page.getByRole("button", { name: "Tạo không gian của bạn" }).click();
   await page.getByRole("button", { name: "Hiện mật khẩu" }).click();
   await expect(page.getByLabel("Mật khẩu", { exact: true })).toHaveAttribute(
     "type",
