@@ -1185,9 +1185,6 @@ body {
 .pip-stage .pip-layer {
   z-index: 6;
 }
-.app .chat-view:not(.start-view) {
-  background: var(--bg);
-}
 .app .sky-view {
   z-index: 0;
 }
@@ -1212,8 +1209,16 @@ body {
 .pip-stage .pip-layer {
   pointer-events: none;
 }
-.pip-stage .descending {
-  clip-path: inset(0 0 calc(100% - var(--cut, 0px)) 0);
+.app .pip-placeholder {
+  min-height: 146px;
+}
+@media (max-width: 760px) {
+  .app .pip-placeholder {
+    min-height: 125px;
+  }
+}
+.pip-layer:not([data-pose]) {
+  visibility: hidden;
 }
 .pip-stage .roller {
   opacity: var(--revealed, 1);

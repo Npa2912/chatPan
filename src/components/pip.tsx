@@ -1,6 +1,36 @@
 "use client";
-import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
-import { attachSky, attachPuppet, Puppet } from "./pip-renderer";
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type RefObject,
+} from "react";
+import { attachSky } from "./pip/sky";
+import { attachPuppet } from "./pip/motion";
+import { RobotArt } from "./pip/robot";
+
+const Puppet = memo(RobotArt);
+
+const motionQuery = "(prefers-reduced-motion: reduce)";
+function watchMotion(update: () => void) {
+  const query = window.matchMedia(motionQuery);
+  query.addEventListener("change", update);
+  return () => query.removeEventListener("change", update);
+}
+function systemMotion() {
+  return !window.matchMedia(motionQuery).matches;
+}
+
+// The system sets the initial preference. An explicit choice in the UI wins.
+export function usePipEffects() {
+  const system = useSyncExternalStore(watchMotion, systemMotion, () => false);
+  const [choice, setChoice] = useState<boolean | null>(null);
+  const playing = choice ?? system;
+  return { playing, toggle: () => setChoice(!playing) };
+}
 
 export type PipAction = "talk" | "tumble" | "wave" | "mute" | "unlock";
 type Trigger = RefObject<((action: PipAction) => void) | null>;

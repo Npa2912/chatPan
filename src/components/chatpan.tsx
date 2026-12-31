@@ -58,13 +58,18 @@ import {
   Play,
 } from "lucide-react";
 import { Mark } from "./orbit";
-import { PipLayer, PipSky, PipBadge, type PipAction } from "./pip";
+import {
+  PipLayer,
+  PipSky,
+  PipBadge,
+  usePipEffects,
+  type PipAction,
+} from "./pip";
 import { pipGreeting, pipName, pipPreferences } from "@/lib/pip-persona";
 import { MessageContent } from "./message-content";
 import { wantsImage, type ChatTask } from "@/lib/image-intent";
 import { Dialog } from "./ui/dialog";
 import { useProviderModels } from "./use-provider-models";
-import { motion, useReducedMotion } from "framer-motion";
 type AdminStats = {
   users: number;
   conversations: number;
@@ -110,51 +115,37 @@ async function api(path: string, method = "GET", data?: unknown) {
   return result;
 }
 export default function ChatPan() {
-  const reducedMotion = useReducedMotion();
-  const [effects, setEffects] = useState(true);
+  const { playing: effects, toggle: toggleEffects } = usePipEffects();
   const [pipVoice, setPipVoice] = useState(true);
+  const [tone, setTone] = useState("gold");
   const [pulling, setPulling] = useState(false);
-  const [pipCycle, setPipCycle] = useState(0);
   const pipSlot = useRef<HTMLButtonElement>(null);
   const pipTrigger = useRef<((action: PipAction) => void) | null>(null);
-  const pipFinish = useRef<(() => void) | null>(null);
-  const pipTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const finishPull = useCallback(() => {
-    if (pipTimer.current) clearTimeout(pipTimer.current);
-    pipTimer.current = null;
-    const done = pipFinish.current;
-    pipFinish.current = null;
-    done?.();
+  const lastTap = useRef(-Infinity);
+  const finishPull = useCallback(() => setPulling(false), []);
+
+  // A suspended tab must not leave the conversation under the curtain.
+  useEffect(() => {
+    if (!pulling) return;
+    const fallback = setTimeout(finishPull, 3200);
+    return () => clearTimeout(fallback);
+  }, [pulling, finishPull]);
+
+  const cancelTap = useCallback(() => {
+    if (clickTimer.current) clearTimeout(clickTimer.current);
+    clickTimer.current = null;
+    lastTap.current = -Infinity;
   }, []);
-  useEffect(
-    () => () => {
-      if (pipTimer.current) clearTimeout(pipTimer.current);
-      if (clickTimer.current) clearTimeout(clickTimer.current);
-      pipFinish.current?.();
-      pipFinish.current = null;
-    },
-    [],
-  );
-  function startPull() {
-    if (reducedMotion || !effects || !pipSlot.current) return Promise.resolve();
-    return new Promise<void>((resolve) => {
-      pipFinish.current = resolve;
-      setPulling(true);
-      pipTimer.current = setTimeout(finishPull, 2900);
-    });
-  }
-  function playPip() {
-    if (clickTimer.current) {
-      clearTimeout(clickTimer.current);
-      clickTimer.current = null;
-      pipTrigger.current?.("tumble");
-      return;
-    }
-    clickTimer.current = setTimeout(() => {
-      clickTimer.current = null;
-      pipTrigger.current?.("talk");
-    }, 240);
+  useEffect(() => cancelTap, [cancelTap]);
+  function playPip(clicks: number) {
+    const now = performance.now();
+    const double = clicks >= 2 || now - lastTap.current <= 415;
+    cancelTap();
+    if (!clicks) return pipTrigger.current?.("talk");
+    if (double) return pipTrigger.current?.("tumble");
+    lastTap.current = now;
+    clickTimer.current = setTimeout(() => pipTrigger.current?.("talk"), 350);
   }
   const [detailed, setDetailed] = useState(false);
   const [help, setHelp] = useState(false);
@@ -222,6 +213,8 @@ export default function ChatPan() {
       const a = await api("me").catch(() => null);
       if (!mounted) return;
       setLight(localStorage.getItem("chatpan-theme") === "light");
+      const palette = localStorage.getItem("pip-palette");
+      if (palette === "ice" || palette === "carbon") setTone(palette);
       const query = new URLSearchParams(location.search);
       if (query.get("token")) {
         setTokenAction({
@@ -307,6 +300,7 @@ export default function ChatPan() {
         setTask("auto");
         setImageMode("vision");
       }
+      finishPull();
       setActive(id);
       setMessages(c.messages);
       setSection("chat");
@@ -318,6 +312,9 @@ export default function ChatPan() {
   }
   function newChat() {
     if (busy || uploading) return;
+    finishPull();
+    cancelTap();
+    if (effects && !messages.length) pipTrigger.current?.("wave");
     ++openSequence.current;
     follow.current = true;
     setShowJump(false);
@@ -358,6 +355,7 @@ export default function ChatPan() {
       return;
     }
     ++openSequence.current;
+    finishPull();
     setSection(next);
     setError("");
     try {
@@ -437,16 +435,21 @@ export default function ChatPan() {
     let id = active;
     const introducing = !regenerate && !messages.length;
     try {
-      const transition = introducing ? startPull() : Promise.resolve();
       if (!id) {
         const c = await api("conversations", "POST");
         id = c.id;
         setActive(id);
       }
-      await transition;
       if (controller.signal.aborted)
         throw new DOMException("Aborted", "AbortError");
-      if (introducing) setPulling(false);
+      // Render the live thread under the moving screen while the model streams.
+      if (introducing && effects && pipSlot.current) {
+        cancelTap();
+        input.current?.blur();
+        const home = pipSlot.current.closest(".start-view");
+        if (home) home.scrollTop = 0;
+        setPulling(true);
+      }
       if (!regenerate) {
         setText("");
         setAttachments([]);
@@ -531,16 +534,12 @@ export default function ChatPan() {
             : (e as Error).message,
         );
       }
+      if (introducing) finishPull();
       if (!accepted && !regenerate) {
         setText((current) => current || content);
         setAttachments((current) => (current.length ? current : attached));
       }
     } finally {
-      if (introducing) {
-        finishPull();
-        setPulling(false);
-        setPipCycle((cycle) => cycle + 1);
-      }
       await refresh().catch(() => {});
       if (id) {
         const c = await api("conversations/" + id).catch(() => null);
@@ -626,6 +625,7 @@ export default function ChatPan() {
   }
   const visible = query ? (matches ?? []) : conversations;
   const welcome = !messages.length;
+  const opening = pulling && !welcome && effects;
   const givenName = pipName(account?.name);
   const greeting = pipGreeting(account?.name);
   const autoImage = wantsImage(text);
@@ -635,8 +635,177 @@ export default function ChatPan() {
     setTask("auto");
     input.current?.focus();
   }
+  const composer = (
+    <div className="composer-wrap">
+      {!welcome && showJump && (
+        <button
+          className="jump"
+          aria-label="Đến tin nhắn cuối"
+          onClick={() => {
+            if (thread.current)
+              thread.current.scrollTop = thread.current.scrollHeight;
+          }}
+        >
+          <ArrowDown size={18} />
+        </button>
+      )}
+
+      <div className="composer">
+        {attachments.length > 0 && (
+          <div className="attachments">
+            {attachments.map((file) => (
+              <div key={file.id}>
+                {file.mime.startsWith("image/") ? (
+                  <img src={"/api/files/" + file.id} alt={file.name} />
+                ) : (
+                  <FileText size={24} />
+                )}
+                <span>{file.name}</span>
+                <button
+                  className="icon"
+                  aria-label={"Bỏ " + file.name}
+                  onClick={() =>
+                    setAttachments((current) =>
+                      current.filter((f) => f.id !== file.id),
+                    )
+                  }
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="composer-input">
+          <textarea
+            ref={input}
+            value={text}
+            onChange={(e) => {
+              setText(e.target.value);
+              if (task === "text" && !wantsImage(e.target.value))
+                setTask("auto");
+            }}
+            placeholder={
+              task === "image"
+                ? "Mô tả ảnh bạn muốn tạo…"
+                : "Hỏi chatPan bất cứ điều gì…"
+            }
+            aria-label="Tin nhắn"
+            rows={1}
+            maxLength={24000}
+            onKeyDown={(e) => {
+              if (
+                e.key === "Enter" &&
+                !e.shiftKey &&
+                !e.nativeEvent.isComposing
+              ) {
+                e.preventDefault();
+                send();
+              }
+            }}
+            onPaste={(e) => {
+              const pasted = Array.from(e.clipboardData.files);
+              if (pasted.length) {
+                e.preventDefault();
+                upload(pasted);
+              }
+            }}
+          />
+        </div>
+        {busy && (
+          <div className="generation-status" role="status">
+            <LoaderCircle size={14} className="spin" />
+            {generatingImage
+              ? "Đang tạo ảnh, vui lòng đợi…"
+              : "Đang xử lý yêu cầu…"}
+          </div>
+        )}
+        <div className="composer-bottom">
+          <button
+            className="attach"
+            title="Đính kèm tối đa 4 tệp, 8 MB mỗi tệp"
+            aria-label="Đính kèm tệp"
+            onClick={() => fileInput.current?.click()}
+            disabled={uploading || busy || task === "image"}
+          >
+            {uploading ? (
+              <LoaderCircle className="spin" size={18} />
+            ) : (
+              <Paperclip size={18} />
+            )}
+            <span>{uploading ? "Đang tải…" : "Đính kèm"}</span>
+          </button>
+          <button
+            className="image-task"
+            aria-pressed={imageIntent}
+            disabled={
+              busy || uploading || (!!attachments.length && !imageIntent)
+            }
+            onClick={() => {
+              setTask(imageIntent ? (autoImage ? "text" : "auto") : "image");
+              input.current?.focus();
+            }}
+          >
+            <ImageIcon size={17} /> Tạo ảnh
+          </button>
+          <button
+            className="deep-task"
+            aria-pressed={detailed && !imageIntent}
+            disabled={busy || imageIntent}
+            title="Yêu cầu model phân tích kỹ, kiểm tra giả định và giải thích kết luận"
+            onClick={() => setDetailed(!detailed)}
+          >
+            <Brain size={17} /> Phân tích sâu
+          </button>
+          {busy ? (
+            <button
+              className="send"
+              aria-label="Dừng tạo"
+              onClick={() => abort.current?.abort()}
+            >
+              <Square size={17} />
+            </button>
+          ) : (
+            <button
+              className="send"
+              aria-label="Gửi tin nhắn"
+              disabled={uploading || (!text.trim() && !attachments.length)}
+              onClick={() => send()}
+            >
+              <ArrowUp size={21} />
+            </button>
+          )}
+        </div>
+        {attachments.some((f) => f.mime.startsWith("image/")) && (
+          <select
+            aria-label="Chế độ phân tích ảnh"
+            className="image-mode"
+            value={imageMode}
+            onChange={(e) => setImageMode(e.target.value)}
+          >
+            <option value="vision">Vision · gửi hình ảnh</option>
+            <option value="ocr">OCR · chỉ gửi chữ</option>
+          </select>
+        )}
+        <input
+          hidden
+          ref={fileInput}
+          type="file"
+          multiple
+          accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.txt,.csv,.xlsx"
+          onChange={(e) => upload(e.target.files)}
+        />
+      </div>
+    </div>
+  );
+  const disclaimer = (
+    <p className="disclaimer">
+      chatPan có thể mắc lỗi. Hãy kiểm tra thông tin quan trọng.
+    </p>
+  );
   return (
     <div
+      data-tone={tone}
       className={`app ${light ? "light" : ""} ${collapsed ? "collapsed" : ""}`}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
@@ -885,9 +1054,7 @@ export default function ChatPan() {
         </div>
       </aside>
       <main>
-        {section === "chat" && (
-          <PipSky playing={effects && !reducedMotion} light={light} />
-        )}
+        {section === "chat" && <PipSky playing={effects} light={light} />}
         <header className="topbar">
           <button
             className="icon mobile-menu"
@@ -994,13 +1161,16 @@ export default function ChatPan() {
                   aria-label={
                     effects ? "Tạm dừng hiệu ứng sao" : "Bật hiệu ứng sao"
                   }
-                  aria-pressed={effects && !reducedMotion}
-                  title="Hiệu ứng sao"
-                  onClick={() => setEffects((v) => !v)}
+                  aria-pressed={effects}
+                  title={effects ? "Tạm dừng hiệu ứng sao" : "Bật hiệu ứng sao"}
+                  onClick={() => {
+                    finishPull();
+                    toggleEffects();
+                  }}
                 >
                   <OrbitIcon size={16} />
                   <span>Hiệu ứng</span>
-                  {effects && !reducedMotion ? (
+                  {effects ? (
                     <Pause size={11} className="switch-symbol" />
                   ) : (
                     <Play size={11} className="switch-symbol" />
@@ -1014,6 +1184,10 @@ export default function ChatPan() {
                   aria-pressed={pipVoice}
                   onClick={() => {
                     if (pipVoice) pipTrigger.current?.("mute");
+                    else {
+                      pipTrigger.current?.("unlock");
+                      requestAnimationFrame(() => pipTrigger.current?.("talk"));
+                    }
                     setPipVoice(!pipVoice);
                   }}
                 >
@@ -1057,317 +1231,42 @@ export default function ChatPan() {
           </div>
         )}
         {section === "chat" && (
-          <div className={pulling ? "pip-stage pull" : "pip-stage"}>
-            <div className={welcome ? "chat-view start-view" : "chat-view"}>
-              {welcome ? (
-                <motion.section
-                  className="welcome"
-                  initial={reducedMotion ? false : { opacity: 0, y: 8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.35 }}
-                >
+          <div className={opening ? "pip-stage pull" : "pip-stage"}>
+            {(welcome || opening) && (
+              <div
+                key="home"
+                className="chat-view start-view"
+                inert={opening || undefined}
+              >
+                <section className="welcome">
                   <button
                     type="button"
                     className="pip-slot"
                     ref={pipSlot}
                     aria-label={"Chào Píp: " + greeting}
                     title="Chạm Píp để chào, chạm hai lần để Píp lăn"
-                    disabled={pulling}
-                    onClick={playPip}
+                    disabled={opening}
+                    onClick={(event) => playPip(event.detail)}
+                    onKeyDown={(event) => {
+                      if (event.key === "ArrowDown") {
+                        event.preventDefault();
+                        cancelTap();
+                        pipTrigger.current?.("tumble");
+                      }
+                    }}
                   />
                   <h1>
                     Mọi ý tưởng <span>bắt đầu từ đây.</span>
                   </h1>
                   <p>Bạn muốn khám phá điều gì cùng chatPan?</p>
-                </motion.section>
-              ) : (
-                <div
-                  className="chat-scroll"
-                  ref={thread}
-                  onScroll={(e) => {
-                    const el = e.currentTarget;
-                    follow.current =
-                      el.scrollHeight - el.scrollTop - el.clientHeight < 90;
-                    setShowJump(!follow.current);
-                  }}
-                >
-                  <div className="messages">
-                    {messages.map((m, i) => (
-                      <article key={m.id} className={`message ${m.role}`}>
-                        <div className="message-avatar">
-                          {m.role === "assistant" ? (
-                            <PipBadge />
-                          ) : (
-                            (givenName ||
-                              account?.name)?.[0]?.toLocaleUpperCase("vi")
-                          )}
-                        </div>
-                        <div className="message-body">
-                          <div className="message-meta">
-                            <strong>
-                              {m.role === "assistant"
-                                ? "Píp"
-                                : givenName || account?.name}
-                            </strong>
-                            <time>
-                              {new Date(m.createdAt).toLocaleTimeString(
-                                "vi-VN",
-                                {
-                                  hour: "2-digit",
-                                  minute: "2-digit",
-                                },
-                              )}
-                            </time>
-                            {m.role === "assistant" && <span>AI</span>}
-                          </div>
-                          <MessageContent
-                            text={
-                              m.content ||
-                              (m.role === "assistant"
-                                ? generatingImage
-                                  ? "Đang tạo ảnh…"
-                                  : "Đang suy nghĩ…"
-                                : "")
-                            }
-                          />
-                          {m.attachmentIds.map((id) => (
-                            <a
-                              className="message-attachment"
-                              key={id}
-                              href={"/api/files/" + id}
-                              target="_blank"
-                              rel="noreferrer"
-                            >
-                              <Paperclip size={15} />
-                              Tệp đính kèm
-                            </a>
-                          ))}
-                          <div className="message-actions">
-                            <button
-                              aria-label="Sao chép tin nhắn"
-                              onClick={() =>
-                                (
-                                  navigator.clipboard?.writeText(m.content) ??
-                                  Promise.reject()
-                                )
-                                  .then(() => setNotice("Đã sao chép."))
-                                  .catch(() =>
-                                    setError("Không thể truy cập clipboard."),
-                                  )
-                              }
-                            >
-                              <Copy size={14} />
-                            </button>
-                            {m.role === "user" && (
-                              <button
-                                aria-label="Dùng lại tin nhắn"
-                                onClick={() => {
-                                  setText(m.content);
-                                  input.current?.focus();
-                                }}
-                              >
-                                <Pencil size={14} />
-                              </button>
-                            )}
-                            {m.role === "user" &&
-                              i === messages.length - 1 &&
-                              !busy && (
-                                <button
-                                  aria-label="Thử trả lời lại"
-                                  onClick={() => send(true)}
-                                >
-                                  <RotateCcw size={14} />
-                                  Thử lại
-                                </button>
-                              )}
-                            {m.role === "assistant" &&
-                              i === messages.length - 1 && (
-                                <button
-                                  disabled={busy}
-                                  aria-label="Tạo lại phản hồi"
-                                  onClick={() => send(true)}
-                                >
-                                  <RotateCcw size={14} />
-                                </button>
-                              )}
-                          </div>
-                        </div>
-                      </article>
-                    ))}
+                </section>
+                {opening ? (
+                  <div aria-hidden="true" className="composer-wrap">
+                    <div className="composer pip-placeholder" />
                   </div>
-                </div>
-              )}
-              <div className="composer-wrap">
-                {!welcome && showJump && (
-                  <button
-                    className="jump"
-                    aria-label="Đến tin nhắn cuối"
-                    onClick={() => {
-                      if (thread.current)
-                        thread.current.scrollTop = thread.current.scrollHeight;
-                    }}
-                  >
-                    <ArrowDown size={18} />
-                  </button>
+                ) : (
+                  composer
                 )}
-
-                <div className="composer">
-                  {attachments.length > 0 && (
-                    <div className="attachments">
-                      {attachments.map((file) => (
-                        <div key={file.id}>
-                          {file.mime.startsWith("image/") ? (
-                            <img
-                              src={"/api/files/" + file.id}
-                              alt={file.name}
-                            />
-                          ) : (
-                            <FileText size={24} />
-                          )}
-                          <span>{file.name}</span>
-                          <button
-                            className="icon"
-                            aria-label={"Bỏ " + file.name}
-                            onClick={() =>
-                              setAttachments((current) =>
-                                current.filter((f) => f.id !== file.id),
-                              )
-                            }
-                          >
-                            <X size={14} />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  <div className="composer-input">
-                    <textarea
-                      ref={input}
-                      value={text}
-                      onChange={(e) => {
-                        setText(e.target.value);
-                        if (task === "text" && !wantsImage(e.target.value))
-                          setTask("auto");
-                      }}
-                      placeholder={
-                        task === "image"
-                          ? "Mô tả ảnh bạn muốn tạo…"
-                          : "Hỏi chatPan bất cứ điều gì…"
-                      }
-                      aria-label="Tin nhắn"
-                      rows={1}
-                      maxLength={24000}
-                      onKeyDown={(e) => {
-                        if (
-                          e.key === "Enter" &&
-                          !e.shiftKey &&
-                          !e.nativeEvent.isComposing
-                        ) {
-                          e.preventDefault();
-                          send();
-                        }
-                      }}
-                      onPaste={(e) => {
-                        const pasted = Array.from(e.clipboardData.files);
-                        if (pasted.length) {
-                          e.preventDefault();
-                          upload(pasted);
-                        }
-                      }}
-                    />
-                  </div>
-                  {busy && (
-                    <div className="generation-status" role="status">
-                      <LoaderCircle size={14} className="spin" />
-                      {generatingImage
-                        ? "Đang tạo ảnh, vui lòng đợi…"
-                        : "Đang xử lý yêu cầu…"}
-                    </div>
-                  )}
-                  <div className="composer-bottom">
-                    <button
-                      className="attach"
-                      title="Đính kèm tối đa 4 tệp, 8 MB mỗi tệp"
-                      aria-label="Đính kèm tệp"
-                      onClick={() => fileInput.current?.click()}
-                      disabled={uploading || busy || task === "image"}
-                    >
-                      {uploading ? (
-                        <LoaderCircle className="spin" size={18} />
-                      ) : (
-                        <Paperclip size={18} />
-                      )}
-                      <span>{uploading ? "Đang tải…" : "Đính kèm"}</span>
-                    </button>
-                    <button
-                      className="image-task"
-                      aria-pressed={imageIntent}
-                      disabled={
-                        busy ||
-                        uploading ||
-                        (!!attachments.length && !imageIntent)
-                      }
-                      onClick={() => {
-                        setTask(
-                          imageIntent ? (autoImage ? "text" : "auto") : "image",
-                        );
-                        input.current?.focus();
-                      }}
-                    >
-                      <ImageIcon size={17} /> Tạo ảnh
-                    </button>
-                    <button
-                      className="deep-task"
-                      aria-pressed={detailed && !imageIntent}
-                      disabled={busy || imageIntent}
-                      title="Yêu cầu model phân tích kỹ, kiểm tra giả định và giải thích kết luận"
-                      onClick={() => setDetailed(!detailed)}
-                    >
-                      <Brain size={17} /> Phân tích sâu
-                    </button>
-                    {busy ? (
-                      <button
-                        className="send"
-                        aria-label="Dừng tạo"
-                        onClick={() => abort.current?.abort()}
-                      >
-                        <Square size={17} />
-                      </button>
-                    ) : (
-                      <button
-                        className="send"
-                        aria-label="Gửi tin nhắn"
-                        disabled={
-                          uploading || (!text.trim() && !attachments.length)
-                        }
-                        onClick={() => send()}
-                      >
-                        <ArrowUp size={21} />
-                      </button>
-                    )}
-                  </div>
-                  {attachments.some((f) => f.mime.startsWith("image/")) && (
-                    <select
-                      aria-label="Chế độ phân tích ảnh"
-                      className="image-mode"
-                      value={imageMode}
-                      onChange={(e) => setImageMode(e.target.value)}
-                    >
-                      <option value="vision">Vision · gửi hình ảnh</option>
-                      <option value="ocr">OCR · chỉ gửi chữ</option>
-                    </select>
-                  )}
-                  <input
-                    hidden
-                    ref={fileInput}
-                    type="file"
-                    multiple
-                    accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.txt,.csv,.xlsx"
-                    onChange={(e) => upload(e.target.files)}
-                  />
-                </div>
-              </div>
-              {welcome && (
                 <div className="suggestions">
                   {[
                     {
@@ -1404,25 +1303,145 @@ export default function ChatPan() {
                     </button>
                   ))}
                 </div>
-              )}
-              <p className="disclaimer">
-                chatPan có thể mắc lỗi. Hãy kiểm tra thông tin quan trọng.
-              </p>
-            </div>
-            {pulling && (
-              <>
-                <div className="descending" aria-hidden="true" />
-                <div className="roller" aria-hidden="true">
-                  <i />
-                </div>
-              </>
+
+                {disclaimer}
+              </div>
             )}
-            {welcome && (
+            {!welcome && (
+              <div key="chat" className="descending">
+                <div className="chat-view inside">
+                  <div
+                    className="chat-scroll"
+                    ref={thread}
+                    onScroll={(e) => {
+                      const el = e.currentTarget;
+                      follow.current =
+                        el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+                      setShowJump(!follow.current);
+                    }}
+                  >
+                    <div className="messages">
+                      {messages.map((m, i) => (
+                        <article key={m.id} className={`message ${m.role}`}>
+                          <div className="message-avatar">
+                            {m.role === "assistant" ? (
+                              <PipBadge />
+                            ) : (
+                              (givenName ||
+                                account?.name)?.[0]?.toLocaleUpperCase("vi")
+                            )}
+                          </div>
+                          <div className="message-body">
+                            <div className="message-meta">
+                              <strong>
+                                {m.role === "assistant"
+                                  ? "Píp"
+                                  : givenName || account?.name}
+                              </strong>
+                              <time>
+                                {new Date(m.createdAt).toLocaleTimeString(
+                                  "vi-VN",
+                                  {
+                                    hour: "2-digit",
+                                    minute: "2-digit",
+                                  },
+                                )}
+                              </time>
+                              {m.role === "assistant" && <span>AI</span>}
+                            </div>
+                            <MessageContent
+                              text={
+                                m.content ||
+                                (m.role === "assistant"
+                                  ? generatingImage
+                                    ? "Đang tạo ảnh…"
+                                    : "Đang suy nghĩ…"
+                                  : "")
+                              }
+                            />
+                            {m.attachmentIds.map((id) => (
+                              <a
+                                className="message-attachment"
+                                key={id}
+                                href={"/api/files/" + id}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                <Paperclip size={15} />
+                                Tệp đính kèm
+                              </a>
+                            ))}
+                            <div className="message-actions">
+                              <button
+                                aria-label="Sao chép tin nhắn"
+                                onClick={() =>
+                                  (
+                                    navigator.clipboard?.writeText(m.content) ??
+                                    Promise.reject()
+                                  )
+                                    .then(() => setNotice("Đã sao chép."))
+                                    .catch(() =>
+                                      setError("Không thể truy cập clipboard."),
+                                    )
+                                }
+                              >
+                                <Copy size={14} />
+                              </button>
+                              {m.role === "user" && (
+                                <button
+                                  aria-label="Dùng lại tin nhắn"
+                                  onClick={() => {
+                                    setText(m.content);
+                                    input.current?.focus();
+                                  }}
+                                >
+                                  <Pencil size={14} />
+                                </button>
+                              )}
+                              {m.role === "user" &&
+                                i === messages.length - 1 &&
+                                !busy && (
+                                  <button
+                                    aria-label="Thử trả lời lại"
+                                    onClick={() => send(true)}
+                                  >
+                                    <RotateCcw size={14} />
+                                    Thử lại
+                                  </button>
+                                )}
+                              {m.role === "assistant" &&
+                                i === messages.length - 1 && (
+                                  <button
+                                    disabled={busy}
+                                    aria-label="Tạo lại phản hồi"
+                                    onClick={() => send(true)}
+                                  >
+                                    <RotateCcw size={14} />
+                                  </button>
+                                )}
+                            </div>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  </div>
+
+                  {composer}
+                  {disclaimer}
+                </div>
+              </div>
+            )}
+            {opening && (
+              <div className="roller" aria-hidden="true">
+                <i />
+              </div>
+            )}
+            {(welcome || opening) && (
               <PipLayer
-                key={`${pipCycle}:${account?.id ?? "guest"}:${greeting}`}
+                key={`${account?.id ?? "guest"}:${greeting}`}
                 slot={pipSlot}
                 trigger={pipTrigger}
-                playing={effects && !reducedMotion}
+                playing={effects}
                 voice={
                   pipVoice &&
                   !loading &&
@@ -1432,7 +1451,7 @@ export default function ChatPan() {
                   !sidebar &&
                   !tokenAction
                 }
-                pulling={pulling}
+                pulling={opening}
                 finish={finishPull}
                 greeting={greeting}
                 hasName={Boolean(givenName)}
@@ -2024,6 +2043,31 @@ export default function ChatPan() {
             </label>
             <button className="primary">Lưu thay đổi</button>
           </form>
+          <h3 className="palette-name">Màu nền</h3>
+          <div className="palettes">
+            {(
+              [
+                ["gold", "Ánh kim"],
+                ["ice", "Ngọc lam"],
+                ["carbon", "Than chì"],
+              ] as const
+            ).map(([color, label]) => (
+              <button
+                key={color}
+                type="button"
+                aria-pressed={!light && tone === color}
+                className={`swatch ${color}-swatch`}
+                onClick={() => {
+                  setTone(color);
+                  if (light) theme();
+                  localStorage.setItem("pip-palette", color);
+                }}
+              >
+                <i>{!light && tone === color && <Check size={17} />}</i>
+                {label}
+              </button>
+            ))}
+          </div>
           <div className="settings-actions">
             <button onClick={theme}>
               {light ? <Moon size={16} /> : <Sun size={16} />}Đổi giao diện

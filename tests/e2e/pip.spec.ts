@@ -98,6 +98,24 @@ test("Píp greets the current account, tumbles, pulls once, and keeps normal cha
   await page.getByRole("textbox", { name: "Tin nhắn" }).fill("Xin chào");
   await page.getByRole("button", { name: "Gửi tin nhắn" }).click();
   await expect(page.locator(".pip-stage")).toHaveClass(/pull/);
+  // The curtain contains the live thread, and sending is independent of the animation.
+  await expect(page.locator(".pull .descending .message.user")).toContainText(
+    "Xin chào",
+  );
+  await expect(
+    page.locator(".pull .descending .message.assistant"),
+  ).toContainText("Píp chào An!");
+  await expect(page.locator(".pip-layer")).toHaveAttribute("data-pose", "pull");
+  await expect
+    .poll(() =>
+      page
+        .locator(".pip-stage")
+        .evaluate(
+          (el) =>
+            parseFloat(getComputedStyle(el).getPropertyValue("--cut")) || 0,
+        ),
+    )
+    .toBeGreaterThan(40);
   await expect(page.getByText("Píp chào An!", { exact: true })).toBeVisible({
     timeout: 8000,
   });
@@ -122,5 +140,43 @@ test("Píp greets the current account, tumbles, pulls once, and keeps normal cha
     ),
   ).toBe(true);
   await expect(page.getByRole("textbox", { name: "Tin nhắn" })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("reduced motion is the default preference, and the effects button can start and stop the real canvas trail", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (err) => errors.push(err.message));
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  const toggle = page.locator(".effects-switch");
+  await expect(
+    page.getByRole("button", { name: /Đăng nhập · Tạo không gian/ }),
+  ).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  const paint = () =>
+    page.locator("canvas.comet").evaluate((canvas: HTMLCanvasElement) => {
+      const { width, height } = canvas;
+      const image = canvas.getContext("2d")!.getImageData(0, 0, width, height);
+      let painted = 0;
+      for (let i = 3; i < image.data.length; i += 4)
+        if (image.data[i]) painted++;
+      return painted;
+    });
+  await page.mouse.move(324, 200);
+  await page.mouse.move(516, 245, { steps: 7 });
+  expect(await paint()).toBe(0);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await page.mouse.move(332, 254);
+  await page.mouse.move(547, 320, { steps: 10 });
+  await expect.poll(paint).toBeGreaterThan(30);
+  await page.mouse.click(488, 311);
+  await expect.poll(paint).toBeGreaterThan(100);
+  await expect(page.locator(".pip-layer")).toHaveAttribute("data-pose", "wave");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect.poll(paint).toBe(0);
   expect(errors).toEqual([]);
 });
