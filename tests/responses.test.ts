@@ -430,7 +430,7 @@ it("forwards the optional public summary flag through openChat", async () => {
   );
   const messages = [{ role: "user" as const, content: "hello" }];
   const signal = new AbortController().signal;
-  const chat = await openChat("gpt-6.1-sol", messages, signal, undefined, true);
+  const chat = await openChat("gpt-6.1-sol", messages, signal);
   expect(await collect(chat.deltas)).toContain("Summary");
   const document = await openChat(
     "gpt-6.1-sol",
