@@ -1,4 +1,4 @@
-﻿import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   chatRequest,
   openChat,
@@ -436,8 +436,7 @@ it("forwards the optional public summary flag through openChat", async () => {
     "gpt-6.1-sol",
     messages,
     signal,
-    undefined
-    false,
+    undefined,
   );
   expect(await collect(document.deltas)).toBe("Report");
 });
