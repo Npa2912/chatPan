@@ -367,6 +367,17 @@ export async function models(signal?: AbortSignal) {
       access: "verified" as const,
       capabilities: "Sẵn sàng",
     }));
+
+  if (preferred && !list.some((m) => m.id === preferred)) {
+    list.unshift({
+      id: preferred,
+      default: true,
+      wireApi: wireApi(preferred),
+      access: "verified" as const,
+      capabilities: "Sẵn sàng",
+    });
+  }
+
   modelListCache = {
     list,
     ids: new Set(list.map((m) => m.id)),
@@ -376,6 +387,9 @@ export async function models(signal?: AbortSignal) {
 }
 
 export async function requireModel(model: string, signal?: AbortSignal) {
+  const preferred = process.env.DEFAULT_CHAT_MODEL || "gpt-6.3-astra";
+  if (model === preferred) return;
+
   if (!modelListCache || modelListCache.exp < Date.now()) {
     await models(signal);
   }
