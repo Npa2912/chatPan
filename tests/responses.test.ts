@@ -436,7 +436,7 @@ it("forwards the optional public summary flag through openChat", async () => {
     "gpt-6.1-sol",
     messages,
     signal,
-    undefined,
+    undefined
     false,
   );
   expect(await collect(document.deltas)).toBe("Report");
