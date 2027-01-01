@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+﻿import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { z } from "zod";
 import bcrypt from "bcryptjs";
@@ -57,7 +57,7 @@ async function limitedBytes(request: Request, limit: number) {
       size += value.length;
       if (size > limit) {
         await reader.cancel();
-        throw new HttpError(413, "Yêu cầu quá lớn.");
+        throw new HttpError(413, "YÃªu cáº§u quÃ¡ lá»›n.");
       }
       chunks.push(value);
     }
@@ -79,7 +79,7 @@ async function body(request: Request) {
     );
   } catch (e) {
     if (e instanceof HttpError) throw e;
-    throw new HttpError(400, "JSON không hợp lệ.");
+    throw new HttpError(400, "JSON khÃ´ng há»£p lá»‡.");
   }
 }
 
@@ -122,7 +122,7 @@ async function guestChat(request: NextRequest) {
     return chatStream(request, upstreamAbort, [plan.localReply], plan);
   const available = await models(request.signal);
   const selected = available.find((m) => m.default) ?? available[0];
-  if (!selected) throw new HttpError(503, "Chưa có model khả dụng.");
+  if (!selected) throw new HttpError(503, "ChÆ°a cÃ³ model kháº£ dá»¥ng.");
   const messages = await chatContext(
     turns.map((turn) => ({ ...turn, attachmentIds: [], imageMode: "vision" })),
     null,
@@ -136,7 +136,7 @@ async function guestChat(request: NextRequest) {
     messages,
     AbortSignal.any([request.signal, upstreamAbort.signal]),
     undefined,
-    !plan.formats.length,
+
   );
   return chatStream(request, upstreamAbort, deltas, plan);
 }
@@ -182,7 +182,7 @@ function chatStream(
           if (!canPackage(output))
             throw new HttpError(
               400,
-              "Chưa nhận được nội dung tài liệu. Hãy mô tả rõ nội dung cần soạn hoặc chọn Xuất tệp ở câu trả lời trước.",
+              "ChÆ°a nháº­n Ä‘Æ°á»£c ná»™i dung tÃ i liá»‡u. HÃ£y mÃ´ táº£ rÃµ ná»™i dung cáº§n soáº¡n hoáº·c chá»n Xuáº¥t tá»‡p á»Ÿ cÃ¢u tráº£ lá»i trÆ°á»›c.",
             );
           emit({ preparing: plan.formats });
           try {
@@ -191,7 +191,7 @@ function chatStream(
             if (error instanceof HttpError) throw error;
             throw new HttpError(
               500,
-              "Không tạo được tệp. Hãy thử lại bằng nút Xuất tệp dưới câu trả lời.",
+              "KhÃ´ng táº¡o Ä‘Æ°á»£c tá»‡p. HÃ£y thá»­ láº¡i báº±ng nÃºt Xuáº¥t tá»‡p dÆ°á»›i cÃ¢u tráº£ lá»i.",
             );
           }
         }
@@ -210,7 +210,7 @@ function chatStream(
                   error:
                     error instanceof HttpError
                       ? error.message
-                      : "Phản hồi bị gián đoạn. Bạn có thể thử tạo lại.",
+                      : "Pháº£n há»“i bá»‹ giÃ¡n Ä‘oáº¡n. Báº¡n cÃ³ thá»ƒ thá»­ táº¡o láº¡i.",
                 },
           );
       } finally {
@@ -226,7 +226,7 @@ function chatStream(
           emit({ done: true, success });
         } catch {
           emit({
-            error: "Không lưu được phản hồi. Hãy thử lại.",
+            error: "KhÃ´ng lÆ°u Ä‘Æ°á»£c pháº£n há»“i. HÃ£y thá»­ láº¡i.",
             done: true,
             success: false,
           });
@@ -258,7 +258,7 @@ async function handler(
     if (!["GET", "HEAD"].includes(method)) checkOrigin(request);
     if (route.startsWith("auth/")) {
       if (method !== "POST")
-        throw new HttpError(405, "Phương thức không hỗ trợ.");
+        throw new HttpError(405, "PhÆ°Æ¡ng thá»©c khÃ´ng há»— trá»£.");
       if (
         ["auth/login", "auth/register", "auth/forgot", "auth/token"].includes(
           route,
@@ -272,8 +272,8 @@ async function handler(
           where: { email: input.email },
         });
         if (route === "auth/register") {
-          if (account) throw new HttpError(409, "Email này đã được đăng ký.");
-          if (!input.name) throw new HttpError(400, "Vui lòng nhập tên.");
+          if (account) throw new HttpError(409, "Email nÃ y Ä‘Ã£ Ä‘Æ°á»£c Ä‘Äƒng kÃ½.");
+          if (!input.name) throw new HttpError(400, "Vui lÃ²ng nháº­p tÃªn.");
           account = await db.user.create({
             data: {
               email: input.email,
@@ -286,7 +286,7 @@ async function handler(
           !account ||
           !(await bcrypt.compare(input.password, account.password))
         )
-          throw new HttpError(401, "Email hoặc mật khẩu không đúng.");
+          throw new HttpError(401, "Email hoáº·c máº­t kháº©u khÃ´ng Ä‘Ãºng.");
         await createSession(account!.id, input.remember);
         return json({
           id: account!.id,
@@ -304,20 +304,20 @@ async function handler(
           .object({ email: z.email() })
           .parse(await body(request));
         if (!process.env.SMTP_HOST)
-          throw new HttpError(503, "Chưa cấu hình email SMTP.");
+          throw new HttpError(503, "ChÆ°a cáº¥u hÃ¬nh email SMTP.");
         const account = await db.user.findUnique({
           where: { email: email.toLowerCase() },
         });
         if (account) await sendToken(account.email, "reset");
         return json({
-          message: "Nếu tài khoản tồn tại, liên kết đã được gửi.",
+          message: "Náº¿u tÃ i khoáº£n tá»“n táº¡i, liÃªn káº¿t Ä‘Ã£ Ä‘Æ°á»£c gá»­i.",
         });
       }
       if (route === "auth/verify") {
         const account = await user();
         await rateLimit("verify:" + account.id, 3, 3600);
         await sendToken(account.email, "verify");
-        return json({ message: "Đã gửi email xác minh." });
+        return json({ message: "ÄÃ£ gá»­i email xÃ¡c minh." });
       }
       if (route === "auth/token") {
         const input = z
@@ -335,9 +335,9 @@ async function handler(
           token.purpose !== input.purpose ||
           token.expiresAt < new Date()
         )
-          throw new HttpError(400, "Liên kết không hợp lệ hoặc hết hạn.");
+          throw new HttpError(400, "LiÃªn káº¿t khÃ´ng há»£p lá»‡ hoáº·c háº¿t háº¡n.");
         if (input.purpose === "reset" && !input.password)
-          throw new HttpError(400, "Vui lòng nhập mật khẩu mới.");
+          throw new HttpError(400, "Vui lÃ²ng nháº­p máº­t kháº©u má»›i.");
         const password = input.password
           ? await bcrypt.hash(input.password, 12)
           : undefined;
@@ -346,7 +346,7 @@ async function handler(
             where: { hash: token.hash, expiresAt: { gt: new Date() } },
           });
           if (!used.count)
-            throw new HttpError(400, "Liên kết không hợp lệ hoặc hết hạn.");
+            throw new HttpError(400, "LiÃªn káº¿t khÃ´ng há»£p lá»‡ hoáº·c háº¿t háº¡n.");
           const account = await tx.user.update({
             where: { email: token.email },
             data:
@@ -359,9 +359,9 @@ async function handler(
             await tx.session.deleteMany({ where: { userId: account.id } });
           }
         });
-        return json({ message: "Thành công. Bạn có thể đăng nhập." });
+        return json({ message: "ThÃ nh cÃ´ng. Báº¡n cÃ³ thá»ƒ Ä‘Äƒng nháº­p." });
       }
-      throw new HttpError(404, "Không tìm thấy.");
+      throw new HttpError(404, "KhÃ´ng tÃ¬m tháº¥y.");
     }
     // Direct downloads do not read account data, call AI or persist the submitted text.
     if (route === "exports" && method === "POST") {
@@ -496,7 +496,7 @@ async function handler(
       const conversation = await db.conversation.findFirst({
         where: { id: path[1], userId: account.id },
       });
-      if (!conversation) throw new HttpError(404, "Không tìm thấy hội thoại.");
+      if (!conversation) throw new HttpError(404, "KhÃ´ng tÃ¬m tháº¥y há»™i thoáº¡i.");
       if (method === "GET") {
         const messages = await db.message.findMany({
           where: { conversationId: conversation.id },
@@ -540,7 +540,7 @@ async function handler(
             where: { id: input.folderId, userId: account.id },
           }))
         )
-          throw new HttpError(404, "Không tìm thấy thư mục.");
+          throw new HttpError(404, "KhÃ´ng tÃ¬m tháº¥y thÆ° má»¥c.");
         return json(
           await db.conversation.update({
             where: { id: conversation.id },
@@ -568,7 +568,7 @@ async function handler(
           Number(request.headers.get("content-length") || 0) >
           9 * 1024 * 1024
         )
-          throw new HttpError(413, "Tệp quá lớn.");
+          throw new HttpError(413, "Tá»‡p quÃ¡ lá»›n.");
         const bytes = await limitedBytes(request, 9 * 1024 * 1024);
         const form = await new Response(bytes, {
           headers: {
@@ -577,15 +577,15 @@ async function handler(
         })
           .formData()
           .catch(() => {
-            throw new HttpError(400, "Dữ liệu tải lên không hợp lệ.");
+            throw new HttpError(400, "Dá»¯ liá»‡u táº£i lÃªn khÃ´ng há»£p lá»‡.");
           });
         const file = form.get("file");
-        if (!(file instanceof File)) throw new HttpError(400, "Thiếu tệp.");
+        if (!(file instanceof File)) throw new HttpError(400, "Thiáº¿u tá»‡p.");
         const parsed = await parseUpload(file).catch((error) => {
           if (error instanceof HttpError) throw error;
           throw new HttpError(
             400,
-            "Không đọc được tệp. Hãy kiểm tra định dạng và nội dung.",
+            "KhÃ´ng Ä‘á»c Ä‘Æ°á»£c tá»‡p. HÃ£y kiá»ƒm tra Ä‘á»‹nh dáº¡ng vÃ  ná»™i dung.",
           );
         });
         return json(
@@ -605,7 +605,7 @@ async function handler(
       const file = await db.attachment.findFirst({
         where: { id: path[1], userId: account.id },
       });
-      if (!file) throw new HttpError(404, "Không tìm thấy tệp.");
+      if (!file) throw new HttpError(404, "KhÃ´ng tÃ¬m tháº¥y tá»‡p.");
       if (method === "DELETE") {
         await db.attachment.delete({ where: { id: file.id } });
         return json({ ok: true });
@@ -638,7 +638,7 @@ async function handler(
         !input.attachments.length &&
         !input.regenerate
       )
-        throw new HttpError(400, "Vui lòng nhập nội dung.");
+        throw new HttpError(400, "Vui lÃ²ng nháº­p ná»™i dung.");
       const conversation = await db.conversation.findFirst({
         where: { id: input.conversationId, userId: account.id },
         include: {
@@ -648,7 +648,7 @@ async function handler(
           },
         },
       });
-      if (!conversation) throw new HttpError(404, "Không tìm thấy hội thoại.");
+      if (!conversation) throw new HttpError(404, "KhÃ´ng tÃ¬m tháº¥y há»™i thoáº¡i.");
       const leaseToken = crypto.randomUUID();
       const lease = await db.$queryRaw<
         { conversationId: string }[]
@@ -656,7 +656,7 @@ async function handler(
       if (!lease.length)
         throw new HttpError(
           409,
-          "Cuộc trò chuyện đang tạo phản hồi. Vui lòng đợi hoặc dừng trước khi gửi tiếp.",
+          "Cuá»™c trÃ² chuyá»‡n Ä‘ang táº¡o pháº£n há»“i. Vui lÃ²ng Ä‘á»£i hoáº·c dá»«ng trÆ°á»›c khi gá»­i tiáº¿p.",
         );
       releaseLease = () =>
         db.chatLease.deleteMany({
@@ -665,7 +665,7 @@ async function handler(
       let history = conversation.messages.reverse();
       const previousImage =
         history.at(-1)?.role === "assistant" &&
-        /!\[Ảnh đã tạo\]\(\/api\/images\/[a-zA-Z0-9_-]+\)/.test(
+        /!\[áº¢nh Ä‘Ã£ táº¡o\]\(\/api\/images\/[a-zA-Z0-9_-]+\)/.test(
           history.at(-1)!.content,
         );
       let replaceAssistantId: string | undefined;
@@ -685,7 +685,7 @@ async function handler(
           history = history.slice(0, -1);
         }
         if (history.at(-1)?.role !== "user")
-          throw new HttpError(400, "Không có tin nhắn để tạo lại.");
+          throw new HttpError(400, "KhÃ´ng cÃ³ tin nháº¯n Ä‘á»ƒ táº¡o láº¡i.");
       } else {
         pendingUser = {
           conversationId: conversation.id,
@@ -705,13 +705,13 @@ async function handler(
         ? previousImage
         : wantsImage(prompt, input.task);
       if (imageTask) {
-        if (!prompt) throw new HttpError(400, "Vui lòng nhập mô tả ảnh.");
+        if (!prompt) throw new HttpError(400, "Vui lÃ²ng nháº­p mÃ´ táº£ áº£nh.");
         if (prompt.length > 4000)
-          throw new HttpError(400, "Mô tả ảnh tối đa 4.000 ký tự.");
+          throw new HttpError(400, "MÃ´ táº£ áº£nh tá»‘i Ä‘a 4.000 kÃ½ tá»±.");
         if (history.at(-1)!.attachmentIds.length)
           throw new HttpError(
             400,
-            "Tạo ảnh hiện hỗ trợ mô tả văn bản. Hãy bỏ tệp đính kèm; chỉnh sửa ảnh chưa được hỗ trợ.",
+            "Táº¡o áº£nh hiá»‡n há»— trá»£ mÃ´ táº£ vÄƒn báº£n. HÃ£y bá» tá»‡p Ä‘Ã­nh kÃ¨m; chá»‰nh sá»­a áº£nh chÆ°a Ä‘Æ°á»£c há»— trá»£.",
           );
         await rateLimit("images:" + account.id, 5, 60);
         const image = await generateImage(prompt, request.signal);
@@ -731,7 +731,7 @@ async function handler(
             data: {
               conversationId: conversation.id,
               role: "assistant",
-              content: `![Ảnh đã tạo](/api/images/${saved.id})\n\n[Tải ảnh](/api/images/${saved.id}?download=1)`,
+              content: `![áº¢nh Ä‘Ã£ táº¡o](/api/images/${saved.id})\n\n[Táº£i áº£nh](/api/images/${saved.id}?download=1)`,
             },
           });
           await tx.conversation.update({
@@ -762,7 +762,7 @@ async function handler(
       }
       const plan = documentPlan(history);
       if (!input.model && !plan.localReply)
-        throw new HttpError(400, "Chọn model trước khi gửi.");
+        throw new HttpError(400, "Chá»n model trÆ°á»›c khi gá»­i.");
       const settings = await db.userSettings.findUnique({
         where: { userId: account.id },
       });
@@ -784,7 +784,7 @@ async function handler(
           messages,
           AbortSignal.any([request.signal, upstreamAbort.signal]),
           undefined,
-          !plan.formats.length,
+
         ));
       }
       if (pendingUser) {
@@ -830,7 +830,7 @@ async function handler(
             data: {
               updatedAt: new Date(),
               ...(pendingUser && history.length === 1
-                ? { title: prompt.slice(0, 70) || "Phân tích tệp" }
+                ? { title: prompt.slice(0, 70) || "PhÃ¢n tÃ­ch tá»‡p" }
                 : {}),
             },
           });
@@ -873,7 +873,7 @@ async function handler(
       const image = await db.generatedImage.findFirst({
         where: { id: path[1], userId: account.id },
       });
-      if (!image) throw new HttpError(404, "Không tìm thấy ảnh.");
+      if (!image) throw new HttpError(404, "KhÃ´ng tÃ¬m tháº¥y áº£nh.");
       if (method === "DELETE") {
         await db.generatedImage.delete({ where: { id: image.id } });
         return json({ ok: true });
@@ -891,7 +891,7 @@ async function handler(
     }
     if (route === "admin" && method === "GET") {
       if (account.role !== "ADMIN")
-        throw new HttpError(403, "Chỉ quản trị viên được phép truy cập.");
+        throw new HttpError(403, "Chá»‰ quáº£n trá»‹ viÃªn Ä‘Æ°á»£c phÃ©p truy cáº­p.");
       return json({
         users: await db.user.count(),
         conversations: await db.conversation.count(),
@@ -903,14 +903,14 @@ async function handler(
         models: await models().catch(() => null),
       });
     }
-    throw new HttpError(404, "Không tìm thấy.");
+    throw new HttpError(404, "KhÃ´ng tÃ¬m tháº¥y.");
   } catch (error) {
     await releaseLease?.().catch(() => {});
     if (request.signal.aborted) return new Response(null, { status: 499 });
     if (error instanceof z.ZodError)
       return json(
         {
-          error: "Dữ liệu không hợp lệ. Vui lòng kiểm tra các trường đã nhập.",
+          error: "Dá»¯ liá»‡u khÃ´ng há»£p lá»‡. Vui lÃ²ng kiá»ƒm tra cÃ¡c trÆ°á»ng Ä‘Ã£ nháº­p.",
           details: error.issues.map((i) => i.path.join(".")),
         },
         400,
@@ -933,9 +933,9 @@ async function handler(
       "code" in error &&
       error.code === "P2002"
     )
-      return json({ error: "Dữ liệu đã tồn tại." }, 409);
+      return json({ error: "Dá»¯ liá»‡u Ä‘Ã£ tá»“n táº¡i." }, 409);
     console.error("API request failed", error);
-    return json({ error: "Không thể xử lý yêu cầu. Vui lòng thử lại." }, 500);
+    return json({ error: "KhÃ´ng thá»ƒ xá»­ lÃ½ yÃªu cáº§u. Vui lÃ²ng thá»­ láº¡i." }, 500);
   }
 }
 export const GET = handler;

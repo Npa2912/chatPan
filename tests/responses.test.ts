@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
+﻿import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   chatRequest,
   openChat,
@@ -35,7 +35,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
-describe("Responses API — explicitly mocked provider", () => {
+describe("Responses API â€” explicitly mocked provider", () => {
   it("uses Responses by default and supports explicit per-model Chat Completions overrides", () => {
     vi.stubEnv("XINGCHI_WIRE_API", "");
     vi.stubEnv("XINGCHI_MODEL_WIRE_API", '{"legacy":"chat_completions"}');
@@ -47,7 +47,7 @@ describe("Responses API — explicitly mocked provider", () => {
   });
   it("fails closed on malformed protocol configuration", () => {
     vi.stubEnv("XINGCHI_MODEL_WIRE_API", '{"legacy":"unknown"}');
-    expect(() => wireApi("legacy")).toThrow("Cấu hình");
+    expect(() => wireApi("legacy")).toThrow("Cáº¥u hÃ¬nh");
   });
   it("formats instructions, previous assistant turns, user text and images without reusing provider response IDs", () => {
     const request = chatRequest(
@@ -100,11 +100,11 @@ describe("Responses API — explicitly mocked provider", () => {
   });
   it("parses named SSE events, split CRLF frames and multi-line JSON; never renders reasoning or tool arguments", async () => {
     const raw =
-      ': heartbeat\r\nevent: response.created\r\ndata: {"type":"response.created"}\r\n\r\nevent: response.reasoning_summary_text.delta\r\ndata: {"type":"response.reasoning_summary_text.delta","delta":"private reasoning"}\r\n\r\nevent: response.output_text.delta\r\ndata: {"type":"response.output_text.delta",\r\ndata: "delta":"Xin chào"}\r\n\r\nevent: response.function_call_arguments.delta\r\ndata: {"type":"response.function_call_arguments.delta","delta":"tool args"}\r\n\r\n' +
+      ': heartbeat\r\nevent: response.created\r\ndata: {"type":"response.created"}\r\n\r\nevent: response.reasoning_summary_text.delta\r\ndata: {"type":"response.reasoning_summary_text.delta","delta":"private reasoning"}\r\n\r\nevent: response.output_text.delta\r\ndata: {"type":"response.output_text.delta",\r\ndata: "delta":"Xin chÃ o"}\r\n\r\nevent: response.function_call_arguments.delta\r\ndata: {"type":"response.function_call_arguments.delta","delta":"tool args"}\r\n\r\n' +
       complete;
     expect(
       await collect(parseResponsesSSE(stream([...raw].map((char) => char)))),
-    ).toBe("Xin chào");
+    ).toBe("Xin chÃ o");
   });
   it("does not duplicate streamed output when completion also contains full output", async () => {
     expect(
@@ -448,7 +448,7 @@ it("keeps optional provider summaries out of a document and rejects incomplete C
   const output =
     'data: {"type":"response.output_text.delta","delta":"Report"}\n\n';
   expect(
-    await collect(parseResponsesSSE(stream([summary, output, complete]), true)),
+    await collect(parseResponsesSSE(stream([summary, output, complete]))),
   ).toContain("Summary");
   expect(
     await collect(parseResponsesSSE(stream([summary, output, complete]))),
